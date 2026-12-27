@@ -228,7 +228,10 @@ fun GraphsSection(
     cobText: String? = null,
     /** Height of the bars drawn over the end of this section (the overview's preview mode), added to the space at its end. */
     overlaidBarsHeight: Dp = 0.dp,
-    showOverviewLegend: Boolean = false
+    showOverviewLegend: Boolean = false,
+    overviewTarget: String = "",
+    onOverviewTools: (() -> Unit)? = null,
+    toolsOpen: Boolean = false
 ) {
     val legendWidth = overviewLegendWidth(showOverviewLegend && !fitWholeWindow)
     val dateUtil = LocalDateUtil.current
@@ -241,7 +244,10 @@ fun GraphsSection(
     // by reference, so passing a freshly-allocated Zoom on every recomposition of this composable
     // tears down and recreates the VicoZoomState — resetting the zoom level back to initialZoom.
     // Memoize these once so all zoom states below stay stable across recompositions.
-    val defaultZoom = remember { Zoom.x(DEFAULT_GRAPH_ZOOM_MINUTES) }
+    val showRanges = showOverviewLegend && !fitWholeWindow
+    var hours by rememberSaveable { mutableIntStateOf(6) }
+    val selectedMinutes = if (showRanges) hours * 60.0 else DEFAULT_GRAPH_ZOOM_MINUTES
+    val defaultZoom = remember(selectedMinutes) { Zoom.x(selectedMinutes) }
     val bgMinZoom = remember { Zoom.x(Constants.GRAPH_TIME_RANGE_HOURS * 60.0) }
     val bgMaxZoom = remember { Zoom.x(MIN_GRAPH_ZOOM_MINUTES) }
 
@@ -253,7 +259,7 @@ fun GraphsSection(
     // the whole window in that mode. Both pick one of the zoom objects above rather than allocating
     // a new one - see the note above on why a fresh Zoom instance tears the state down.
     val startZoom = if (fitWholeWindow) bgMinZoom else defaultZoom
-    val startWindowMinutes = if (fitWholeWindow) Constants.GRAPH_TIME_RANGE_HOURS * 60.0 else DEFAULT_GRAPH_ZOOM_MINUTES
+    val startWindowMinutes = if (fitWholeWindow) Constants.GRAPH_TIME_RANGE_HOURS * 60.0 else selectedMinutes
 
     // BG graph - primary interactive.
     // Wrapped in key(bgViewportResetTrigger) so bumping the trigger tears down and recreates both
@@ -275,7 +281,7 @@ fun GraphsSection(
     // of the axis again, and with the predictions already loaded that end is hours in the future:
     // "now" sat in the middle of the graph after every trip to the wizard, until the next reading.
     var bgViewportResetTrigger by rememberSaveable { mutableIntStateOf(0) }
-    val (bgScrollState, bgZoomState) = key(bgViewportResetTrigger) {
+    val (bgScrollState, bgZoomState) = key(bgViewportResetTrigger, selectedMinutes) {
         rememberVicoScrollState(
             scrollEnabled = true,
             initialScroll = Scroll.Absolute.End
@@ -475,6 +481,14 @@ fun GraphsSection(
             .stopsBgFling(bgScrollForwarder)
             .closesInspectPillOnTouch(inspect)
     ) {
+        if (showRanges) {
+            GraphRangeSelector(hours, toolsOpen, onOverviewTools) { requested ->
+                hours = requested
+                // As with upstream's inactivity reset, rebuild the viewport once. The existing
+                // synchronizer propagates it to every visible series, including the treatment belt.
+                bgViewportResetTrigger++
+            }
+        }
         // Treatment Belt Graph - running mode background + therapy events. A hold or a tap shows the pill.
         LeftToRight {
             TreatmentBeltGraphCompose(
@@ -562,7 +576,7 @@ fun GraphsSection(
 
         LeftToRight {
             OverviewGraphRow(legendWidth, "legend-bg", legend = {
-                GlucoseGraphLegend(graphViewModel, bgInfoState, predictionsVisible && predictions.isNotEmpty())
+                GlucoseGraphLegend(graphViewModel, bgInfoState, predictionsVisible && predictions.isNotEmpty(), overviewTarget)
             }) {
                 Box(
                     modifier = Modifier
@@ -688,6 +702,7 @@ fun GraphsSection(
                         )
                         GraphNameRow(
                             name = seriesListLabel(secondary.series),
+                            labelInLegend = legendWidth > 0.dp,
                             onEdit = if (isSimpleMode) null else ({ editingGraphIndex = i }),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -875,13 +890,15 @@ private fun seriesNameId(type: SeriesType): TextRef = when (type) {
 private fun GraphNameRow(
     name: String,
     onEdit: (() -> Unit)?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    labelInLegend: Boolean = false
 ) {
+    if (labelInLegend && onEdit == null) return
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.heightIn(min = GRAPH_EDIT_BUTTON_SIZE)
     ) {
-        Text(
+        if (!labelInLegend) Text(
             text = name,
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)

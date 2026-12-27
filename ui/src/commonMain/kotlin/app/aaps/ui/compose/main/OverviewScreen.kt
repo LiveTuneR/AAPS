@@ -5,6 +5,7 @@ import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -21,6 +22,7 @@ import app.aaps.core.interfaces.plugin.PluginBase
 import app.aaps.core.interfaces.pump.BolusProgressData
 import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.ui.UiInteraction
+import app.aaps.core.keys.BooleanNonKey
 import app.aaps.core.ui.compose.AapsTheme
 import app.aaps.core.ui.compose.navigation.NavigationRequest
 import app.aaps.core.ui.compose.pump.PumpCommunicationStatus
@@ -29,6 +31,9 @@ import app.aaps.ui.UiStrings
 import app.aaps.ui.compose.loopSheet.LoopActionViewModel
 import app.aaps.ui.compose.maintenance.ImportSource
 import app.aaps.ui.compose.maintenance.MaintenanceViewModel
+import app.aaps.ui.compose.overview.ApexOverviewInfo
+import app.aaps.ui.compose.overview.apexOverviewInfo
+import app.aaps.ui.compose.overview.pumpDisplayValue
 import app.aaps.ui.compose.manageSheet.ManageSheetHost
 import app.aaps.ui.compose.manageSheet.ManageViewModel
 import app.aaps.ui.compose.overview.chips.ChipsViewModel
@@ -124,10 +129,17 @@ fun OverviewScreen(
     // that decides whether the badge is drawn at all, so a hard cast makes an implementation that is
     // not a plugin crash the whole overview at compose time - on a platform where the badge would
     // never have been shown. A missing badge is the right failure, not a dead screen.
-    val pumpPlugin = activePlugin.activePumpInternal as? PluginBase
-    val showPumpSetup = (!activePlugin.activePump.isInitialized() || activePlugin.activePump.isSuspended()) &&
+    val selectedPump = activePlugin.activePumpInternal
+    val pumpPlugin = selectedPump as? PluginBase
+    val initialized = pumpDisplayValue { activePlugin.activePump.isInitialized() }
+    val showPumpSetup = (initialized != true || pumpDisplayValue { activePlugin.activePump.isSuspended() } == true) &&
         pumpPlugin != null && pumpPlugin.hasComposeContent()
     val pumpSetupPlugin = if (showPumpSetup) pumpPlugin else null
+    val enhanced by remember(mainViewModel) {
+        mainViewModel.preferences.observe(BooleanNonKey.OverviewEnhanced)
+    }.collectAsStateWithLifecycle()
+    val detailPump = selectedPump.takeIf { enhanced && !config.AAPSCLIENT }
+    val pumpDataTime = remember(detailPump) { pumpDisplayValue { detailPump?.lastDataTime } }
 
     // Objectives progress badge (visible while objectives not all completed, in APS mode)
     val objectivesPlugin = objectives as? PluginBase
@@ -240,11 +252,15 @@ fun OverviewScreen(
         // Pump activity
         bolusState = bolusState,
         overviewSources = app.aaps.ui.compose.overview.OverviewSources(
+            info = if (enhanced) apexOverviewInfo(
+                mainViewModel, graphViewModel, chipsViewModel,
+                pump = detailPump, initialized = initialized, pumpDataTime = pumpDataTime,
+                pumpActivity = pumpStatusBanner?.text, smbEnabled = state.smbEnabled
+            ) else ApexOverviewInfo(),
             glucose = bgSourcePlugin?.name,
             glucoseWarning = bgQualityBadgeDescription,
             pump = pumpPlugin?.name?.takeUnless { config.AAPSCLIENT },
-            pumpDataTime = if (config.AAPSCLIENT) null else activePlugin.activePump.lastDataTime,
-            pumpDiagnostics = if (config.AAPSCLIENT) null else pumpPlugin as? app.aaps.core.interfaces.pump.PumpDiagnostics,
+            pumpDataTime = pumpDataTime,
             algorithm = if (config.APS) (activePlugin.activeAPS as? PluginBase)?.name else null
         ),
         pumpStatusText = pumpStatusBanner?.text ?: "",

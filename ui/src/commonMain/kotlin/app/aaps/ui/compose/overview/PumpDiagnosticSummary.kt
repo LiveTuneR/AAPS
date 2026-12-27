@@ -8,26 +8,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.aaps.core.data.diagnostics.PumpDiagnosticState
-import app.aaps.core.interfaces.pump.PumpDiagnostics
-import app.aaps.core.interfaces.pump.snapshotOrNull
 import app.aaps.core.ui.compose.LocalDateUtil
 import app.aaps.core.ui.compose.stringResource
 import app.aaps.ui.UiStrings
 
 /** Uses only the existing overview clock and pump events, with no new polling or hardware access. */
 @Composable
-internal fun PumpDiagnosticSummary(provider: PumpDiagnostics, now: Long, lastData: Long?, activity: String?) {
+internal fun PumpDiagnosticSummary(info: ApexOverviewInfo) {
     val date = LocalDateUtil.current
-    val (sampledAt, sample) = remember(provider, now, lastData, activity) {
-        date.now() to provider.snapshotOrNull()
-    }
-    val state = sample ?: return
+    val sampledAt = info.sampledAt ?: return
+    val state = info.diagnostics ?: return
     val link = stringResource(when (state.linkState) {
         PumpDiagnosticState.Link.STOPPED -> UiStrings.driver_status_stopped
         PumpDiagnosticState.Link.DISCONNECTED -> UiStrings.driver_status_disconnected

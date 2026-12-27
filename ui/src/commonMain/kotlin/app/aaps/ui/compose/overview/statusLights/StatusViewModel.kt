@@ -186,6 +186,7 @@ class StatusViewModel(
         return StatusItem(
             label = rh.gs(CoreUiStrings.sensor_label),
             age = event?.let { formatAge(it.timestamp) } ?: "-",
+            changedAt = event?.timestamp,
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewSageWarning, IntKey.OverviewSageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewSageCritical) } ?: 0f,
             level = level,
@@ -230,6 +231,7 @@ class StatusViewModel(
         return StatusItem(
             label = rh.gs(CoreUiStrings.insulin_label),
             age = event?.let { formatAge(it.timestamp) } ?: "-",
+            changedAt = event?.timestamp,
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewIageWarning, IntKey.OverviewIageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewIageCritical) } ?: 0f,
             level = level,
@@ -254,6 +256,7 @@ class StatusViewModel(
         return StatusItem(
             label = label,
             age = event?.let { formatAge(it.timestamp) } ?: "-",
+            changedAt = event?.timestamp,
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewCageWarning, IntKey.OverviewCageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewCageCritical) } ?: 0f,
             level = if (usage > 0) rh.gs(CoreUiStrings.value_with_unit, decimalFormatter.to0Decimal(usage), rh.gs(CoreUiStrings.insulin_unit_shortname)) else null,
@@ -291,6 +294,7 @@ class StatusViewModel(
         return StatusItem(
             label = rh.gs(CoreUiStrings.pb_label),
             age = event?.let { formatAge(it.timestamp) } ?: "-",
+            changedAt = event?.timestamp,
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewBageWarning, IntKey.OverviewBageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewBageCritical) } ?: 0f,
             level = if (showLevel) rh.gs(CoreUiStrings.units_format_percent, batteryLevelValue.toInt()) else null,

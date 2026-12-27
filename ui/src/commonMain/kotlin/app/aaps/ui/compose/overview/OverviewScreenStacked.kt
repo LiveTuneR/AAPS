@@ -27,6 +27,14 @@ import app.aaps.core.data.model.ActiveSceneState
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.TT
 import app.aaps.core.interfaces.overview.graph.TbrState
+import app.aaps.core.interfaces.navigation.ElementType
+import app.aaps.core.ui.compose.LocalClientRole
+import app.aaps.ui.compose.overview.chips.TbrChip
+import app.aaps.ui.compose.overview.chips.RunningModeChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.platform.testTag
 import app.aaps.core.ui.compose.AapsTheme
 import app.aaps.core.ui.compose.LocalConfig
 import app.aaps.core.ui.compose.navigation.NavigationRequest
@@ -92,7 +100,9 @@ fun OverviewScreenStacked(
     onCompactMenuClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     detailedOverview: @Composable () -> Unit = {},
-    detailedOverviewEnabled: Boolean = false
+    detailedOverviewEnabled: Boolean = false,
+    overviewSources: OverviewSources = OverviewSources(),
+    pumpActivity: String? = null
 ) {
     val config = LocalConfig.current
     val bgInfoState by graphViewModel.bgInfoState.collectAsStateWithLifecycle()
@@ -101,6 +111,17 @@ fun OverviewScreenStacked(
     val cobUiState by chipsViewModel.cobUiState.collectAsStateWithLifecycle()
     val statusState by statusViewModel.uiState.collectAsStateWithLifecycle()
 
+    val apex = detailedOverviewEnabled && !config.AAPSCLIENT
+    var showTools by rememberSaveable(apex) { mutableStateOf(false) }
+    val clientRole = LocalClientRole.current
+    val canChangeTarget = commandsAllowed && tempTargetText.isNotEmpty() && clientRole.allows(ElementType.TEMP_TARGET_MANAGEMENT.role)
+    val canChangeMode = commandsAllowed && clientRole.allows(ElementType.RUNNING_MODE.role)
+    val targetAction: (() -> Unit)? = if (canChangeTarget) {
+        { onNavigate(NavigationRequest.Element(ElementType.TEMP_TARGET_MANAGEMENT)) }
+    } else null
+    val modeAction: (() -> Unit)? = if (canChangeMode) {
+        { onNavigate(NavigationRequest.Element(ElementType.RUNNING_MODE)) }
+    } else null
     var statusExpanded by rememberSaveable { mutableStateOf(false) }
 
     // BG, the chips, the client card and the status lights stay at the top; only the graphs scroll, so
@@ -108,13 +129,16 @@ fun OverviewScreenStacked(
     // in a short window everything scrolls together. Measured outside the padding, so showing and hiding
     // the top bar does not switch it. Above them the version has its own line, so it is not drawn over BG.
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val pinned = maxHeight >= PINNED_LAYOUT_MIN_HEIGHT
+        val pinned = !apex && maxHeight >= PINNED_LAYOUT_MIN_HEIGHT
         val scrollState = rememberScrollState()
         val graphs: @Composable () -> Unit = {
-            detailedOverview()
+            if (!apex || showTools) detailedOverview()
             GraphsSection(
                 graphViewModel = graphViewModel, isSimpleMode = isSimpleMode, iobText = iobUiState.text, cobText = cobUiState.text,
                 showOverviewLegend = detailedOverviewEnabled,
+                overviewTarget = if (apex) tempTargetText else "",
+                onOverviewTools = if (apex) ({ showTools = !showTools }) else null,
+                toolsOpen = showTools,
                 overlaidBarsHeight = overlaidBarsHeight
             )
         }
@@ -146,56 +170,82 @@ fun OverviewScreenStacked(
                 formatDuration = formatDuration
             )
             eatReminderBanner()
-            // Right under the version line and at the top of the row: BG is the first thing on the screen. The
-            // chips column is taller than the circle, so bottom alignment pushed the circle down.
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally
+            if (apex) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).testTag("apex-portrait"),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    ApexHeader(graphViewModel, chipsViewModel, tempTargetText, tempTargetState, overviewSources.info,
+                        targetAction, onIobChipClick, null, calcProgress)
+                    overviewSources.glucoseWarning?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    }
+                    // Never hide a temporary delivery change or a pause behind a detail panel.
+                    if (runningMode?.pausesLoopExecution() == true || tbrState != TbrState.NONE || tbrText.isNotBlank() ||
+                        runningModeRemaining.isNotBlank() || runningModeSceneManaged || tempTargetSceneManaged) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (runningModeText.isNotBlank()) RunningModeChip(
+                                mode = runningMode, text = runningModeText, progress = runningModeProgress,
+                                remaining = runningModeRemaining, sceneManaged = runningModeSceneManaged, smbEnabled = smbEnabled,
+                                enabled = modeAction != null, onClick = { modeAction?.invoke() })
+                            TbrChip(tbrState, onTbrChipClick, text = tbrText, progress = tbrProgress)
+                        }
+                    }
+                    ActivityPanel()
+                    ApexDeviceRow(statusViewModel, graphViewModel, overviewSources, runningModeText, profileName, tbrText, pumpActivity,
+                        onProfile = { onNavigate(NavigationRequest.Element(ElementType.PROFILE_MANAGEMENT)) }, onMode = modeAction)
+                }
+            } else {
+                // Right under the version line and at the top of the row: BG is the first thing on the screen. The
+                // chips column is taller than the circle, so bottom alignment pushed the circle down.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
+                    verticalAlignment = Alignment.Top
                 ) {
-                    BgInfoSection(
-                        bgInfo = bgInfoState.bgInfo,
-                        timeAgoText = bgInfoState.timeAgoText,
-                        updateProgress = if (calcProgress in 1..99) calcProgress / 100f else 0f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        BgInfoSection(
+                            bgInfo = bgInfoState.bgInfo,
+                            timeAgoText = bgInfoState.timeAgoText,
+                            updateProgress = if (calcProgress in 1..99) calcProgress / 100f else 0f
+                        )
+                    }
+
+                    OverviewChipsColumn(
+                        runningMode = runningMode,
+                        runningModeText = runningModeText,
+                        runningModeRemaining = runningModeRemaining,
+                        runningModeProgress = runningModeProgress,
+                        runningModeSceneManaged = runningModeSceneManaged,
+                        smbEnabled = smbEnabled,
+                        profileName = profileName,
+                        isProfileModified = isProfileModified,
+                        profileProgress = profileProgress,
+                        profileSceneManaged = profileSceneManaged,
+                        tempTargetText = tempTargetText,
+                        tempTargetState = tempTargetState,
+                        tempTargetProgress = tempTargetProgress,
+                        tempTargetReason = tempTargetReason,
+                        tempTargetSceneManaged = tempTargetSceneManaged,
+                        tbrState = tbrState,
+                        tbrText = tbrText,
+                        tbrProgress = tbrProgress,
+                        iobUiState = iobUiState,
+                        cobUiState = cobUiState,
+                        sensitivityUiState = sensitivityUiState,
+                        onNavigate = onNavigate,
+                        onTbrChipClick = onTbrChipClick,
+                        onIobChipClick = onIobChipClick,
+                        commandsAllowed = commandsAllowed,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 8.dp)
                     )
                 }
 
-                OverviewChipsColumn(
-                    runningMode = runningMode,
-                    runningModeText = runningModeText,
-                    runningModeRemaining = runningModeRemaining,
-                    runningModeProgress = runningModeProgress,
-                    runningModeSceneManaged = runningModeSceneManaged,
-                    smbEnabled = smbEnabled,
-                    profileName = profileName,
-                    isProfileModified = isProfileModified,
-                    profileProgress = profileProgress,
-                    profileSceneManaged = profileSceneManaged,
-                    tempTargetText = tempTargetText,
-                    tempTargetState = tempTargetState,
-                    tempTargetProgress = tempTargetProgress,
-                    tempTargetReason = tempTargetReason,
-                    tempTargetSceneManaged = tempTargetSceneManaged,
-                    tbrState = tbrState,
-                    tbrText = tbrText,
-                    tbrProgress = tbrProgress,
-                    iobUiState = iobUiState,
-                    cobUiState = cobUiState,
-                    sensitivityUiState = sensitivityUiState,
-                    onNavigate = onNavigate,
-                    onTbrChipClick = onTbrChipClick,
-                    onIobChipClick = onIobChipClick,
-                    commandsAllowed = commandsAllowed,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = 8.dp)
-                )
             }
-
             // On a client, the client status card comes before the status lights
             if (config.AAPSCLIENT) {
                 val nsClientStatus by graphViewModel.nsClientStatusFlow.collectAsStateWithLifecycle()
@@ -210,7 +260,17 @@ fun OverviewScreenStacked(
                 )
             }
 
-            OverviewStatusSection(
+            if (apex && showTools) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (runningModeText.isNotBlank()) RunningModeChip(
+                        mode = runningMode, text = runningModeText, progress = runningModeProgress,
+                        remaining = runningModeRemaining, sceneManaged = runningModeSceneManaged, smbEnabled = smbEnabled,
+                        enabled = modeAction != null, onClick = { modeAction?.invoke() })
+                    TbrChip(tbrState, onTbrChipClick, text = tbrText, progress = tbrProgress)
+                }
+            }
+            if (!apex || showTools) OverviewStatusSection(
                 sensorStatus = statusState.sensorStatus,
                 insulinStatus = statusState.insulinStatus,
                 cannulaStatus = statusState.cannulaStatus,

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex_snapshot_seconds">%1$d s</string>
+    <string name="apex_snapshot_minutes">%1$d min</string>
+    <string name="apex_snapshot_hours">%1$d h</string>
+    <string name="apex_snapshot_days">%1$d d</string>
+</resources>

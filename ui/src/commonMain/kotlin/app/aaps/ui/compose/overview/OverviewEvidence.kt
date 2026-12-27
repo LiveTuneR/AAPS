@@ -3,7 +3,6 @@ package app.aaps.ui.compose.overview
 import app.aaps.core.interfaces.overview.graph.BgDataPoint
 import app.aaps.core.interfaces.overview.graph.BgType
 import app.aaps.core.interfaces.overview.graph.GraphDataPoint
-import app.aaps.core.interfaces.pump.PumpDiagnostics
 import kotlinx.coroutines.flow.StateFlow
 
 /** Display labels from the selected plugins. These do not identify the sender of an individual sample. */
@@ -13,7 +12,7 @@ data class OverviewSources(
     val pump: String? = null,
     val pumpDataTime: StateFlow<Long>? = null,
     val algorithm: String? = null,
-    val pumpDiagnostics: PumpDiagnostics? = null
+    val info: ApexOverviewInfo = ApexOverviewInfo()
 )
 
 internal data class ReadingInterval(val start: Long, val end: Long)

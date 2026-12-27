@@ -26,7 +26,9 @@ internal data class ActivitySummary(
     val readMs: Long,
     val firstReceivedMs: Long,
     val steps: Long?,
-    val averageBpm: Double?
+    val averageBpm: Double?,
+    val workoutType: Int? = null,
+    val samsungHealth: Boolean = false
 ) {
     // Match the old post-workout and signal windows. Never present an old result as a new reading.
     val expiresMs: Long get() = minOf(endMs + 2 * 3_600_000L, readMs + 15 * 60_000L)
@@ -91,7 +93,11 @@ internal class ActivityContextRepository(private val context: Context) {
             val read = System.currentTimeMillis()
             val start = from.toEpochMilli()
             val first = firstReceipt(cached, exercise.metadata.id, origin, start, read)
-            val result = ActivitySummary(start, to.toEpochMilli(), read, first, safeSteps, bpm)
+            val result = ActivitySummary(
+                start, to.toEpochMilli(), read, first, safeSteps, bpm,
+                workoutType = exercise.exerciseType,
+                samsungHealth = origin == "com.sec.android.app.shealth"
+            )
             if (result.validAt(read)) ActivitySnapshot(ActivityAccess.AVAILABLE, result)
             else ActivitySnapshot(ActivityAccess.EXPIRED)
         } catch (cancelled: CancellationException) {

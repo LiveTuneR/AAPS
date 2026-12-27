@@ -1,6 +1,6 @@
 <resources>
-    <string name="apex_hc_title">Тренировка · Health Connect</string>
-    <string name="apex_hc_ready">Без влияния на расчёт инсулина</string>
+    <string name="apex_hc_title">Активность</string>
+    <string name="apex_hc_ready">Тренировки из Health Connect</string>
     <string name="apex_hc_check">Обновить</string>
     <string name="apex_hc_access">Доступ</string>
     <string name="apex_hc_loading">Загрузка…</string>
@@ -9,9 +9,16 @@
     <string name="apex_hc_none">Нет тренировок за 24 ч</string>
     <string name="apex_hc_expired">Данные устарели</string>
     <string name="apex_hc_error">Не удалось получить данные</string>
-    <string name="apex_hc_duration">%1$d мин до %2$s</string>
+    <string name="apex_hc_duration">%1$s · Завершена в %2$s</string>
     <string name="apex_hc_steps">Шаги %1$d</string>
     <string name="apex_hc_pulse">Средний пульс %1$d уд/мин</string>
     <string name="health_connect_rationale_title">Активность в Health Connect</string>
     <string name="health_connect_rationale_body">По нажатию «Обновить» AAPS читает тренировки за сутки. Для последней тренировки, завершённой в пределах двух часов, приложение показывает длительность, число шагов и средний пульс. Чтение выполняется только на открытом экране. Эти данные не используются для расчёта инсулина. Отозвать разрешения можно в Health Connect.</string>
+    <string name="apex_hc_checked">Проверено в %1$s</string>
+    <string name="apex_hc_last">Активность · %1$s</string>
+    <string name="apex_hc_walk">Ходьба</string>
+    <string name="apex_hc_run">Бег</string>
+    <string name="apex_hc_bike">Велосипед</string>
+    <string name="apex_hc_swim">Плавание</string>
+    <string name="apex_hc_workout">Тренировка</string>
 </resources>

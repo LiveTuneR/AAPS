@@ -1,5 +1,6 @@
 package app.aaps.ui.compose.overview
 
+import app.aaps.core.ui.compose.LocalConfig
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -157,13 +158,14 @@ fun OverviewScreen(
         ?.let { it == profilePsId && it > 0 } == true
 
     val expansion = rememberOverviewExpansion()
-    val detailedOverview: @Composable () -> Unit = {
+    val details: @Composable (Boolean) -> Unit = { toolsOnly ->
         EnhancedOverviewSection(
             graphViewModel = graphViewModel,
             chipsViewModel = chipsViewModel,
             statusViewModel = statusViewModel,
             sources = overviewSources,
             expansion = expansion,
+            toolsOnly = toolsOnly,
             profile = profileName,
             target = tempTargetText,
             targetState = tempTargetState,
@@ -175,6 +177,7 @@ fun OverviewScreen(
         )
     }
 
+    val detailedOverview: @Composable () -> Unit = { details(false) }
     val isLandscape = isLandscape()
     val isTablet = smallestScreenWidthDp() >= TABLET_MIN_SW_DP
 
@@ -278,6 +281,8 @@ fun OverviewScreen(
                 )
             } else {
                 OverviewScreenStacked(
+                    overviewSources = overviewSources,
+                    pumpActivity = pumpStatusText.takeIf { isPumpCommunicating },
                     profileName = profileName,
                     isProfileModified = isProfileModified,
                     profileProgress = profileProgress,
@@ -314,7 +319,7 @@ fun OverviewScreen(
                     endSceneEnabled = endSceneEnabled,
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
-                    detailedOverview = detailedOverview,
+                    detailedOverview = { details(expansion.value && !LocalConfig.current.AAPSCLIENT) },
                     detailedOverviewEnabled = expansion.value,
                     eatReminderBanner = eatReminderBanner,
                     overlaidBarsHeight = overlaidBarsHeight,

@@ -60,4 +60,8 @@
     <string name="apex8_bg_short">BG</string>
     <string name="apex8_iob_short">IOB</string>
     <string name="apex8_cob_short">COB</string>
+    <string name="apex8_glucose">Глюкоза</string>
+    <string name="apex8_hours_short">%1$d ч</string>
+    <string name="apex8_open_tools">Глюкоза, состояние и выбор вида обзора</string>
+    <string name="apex8_close_tools">Скрыть параметры обзора</string>
 </resources>

@@ -3,6 +3,10 @@ package app.aaps.ui.compose.overview
 import android.content.Context
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -94,7 +98,7 @@ class OverviewScreenVariantsTest {
 
     private enum class Variant { STACKED, SPLIT, TABLET }
 
-    private fun setScreen(variant: Variant) {
+    private fun setScreen(variant: Variant, expanded: Boolean = false) {
         val graph = viewModels.graphViewModel
         val chips = viewModels.chipsViewModel
         val manage = viewModels.manageViewModel
@@ -102,6 +106,8 @@ class OverviewScreenVariantsTest {
         compose.setAapsContent(screen) {
             when (variant) {
                 Variant.STACKED -> OverviewScreenStacked(
+                    detailedOverviewEnabled = expanded,
+                    overviewSources = OverviewSources(glucose = "Aidex", pump = "Apex"),
                     profileName = PROFILE_NAME, isProfileModified = false, profileProgress = 0f,
                     tempTargetText = TT_TEXT, tempTargetState = TempTargetChipState.None,
                     tempTargetProgress = 0f, tempTargetReason = null,
@@ -141,6 +147,20 @@ class OverviewScreenVariantsTest {
                 )
             }
         }
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w360dp-h800dp")
+    fun portraitDashboardReplacesNativeChipsAndRetainsGraphControl() {
+        viewModels.withBg()
+        setScreen(Variant.STACKED, expanded = true)
+        compose.onNodeWithTag("apex-portrait").assertIsDisplayed()
+        compose.onNodeWithTag("apex8-iob").assertDoesNotExist()
+        for (window in listOf(6, 3, 12, 24, 6)) {
+            compose.onNodeWithTag("apex-range-$window").performScrollTo().performClick().assertIsSelected()
+        }
+        compose.onNodeWithTag("apex-graph-tools").performScrollTo().performClick()
+        compose.onNodeWithContentDescription(expandLabel).assertExists()
     }
 
     // ---------------------------------------------------------------- BG circle

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex8_header_temp">Врем. цель</string>
+    <string name="apex8_header_adjusted">Цель APS</string>
+    <string name="apex8_header_base">(база %1$s)</string>
+    <string name="apex8_header_cr">Углеводный коэффициент · CR</string>
+    <string name="apex8_header_cr_units">г/%1$s</string>
+    <string name="apex8_header_requested">Запрошено</string>
+    <string name="apex8_header_requested_unit">Запрошено, %1$s</string>
+    <string name="apex8_header_smb_note">Запрос SMB формирует APS. Отдельная запись на графике не подтверждает выполнение именно этого запроса.</string>
+    <string name="apex8_header_calculation">Расчёт APS</string>
+    <string name="apex8_header_short_delta">Среднее изменение за короткий период</string>
+    <string name="apex8_header_long_delta">Среднее изменение за длинный период</string>
+    <string name="apex8_header_check_time">Проверьте время</string>
+</resources>

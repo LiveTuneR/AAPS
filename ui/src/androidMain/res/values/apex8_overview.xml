@@ -60,4 +60,8 @@
     <string name="apex8_bg_short">BG</string>
     <string name="apex8_iob_short">IOB</string>
     <string name="apex8_cob_short">COB</string>
+    <string name="apex8_glucose">Glucose</string>
+    <string name="apex8_hours_short">%1$d h</string>
+    <string name="apex8_open_tools">Glucose, status and display options</string>
+    <string name="apex8_close_tools">Hide display options</string>
 </resources>

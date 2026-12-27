@@ -1,6 +1,6 @@
 <resources>
-    <string name="apex_hc_title">Workout · Health Connect</string>
-    <string name="apex_hc_ready">For display only</string>
+    <string name="apex_hc_title">Activity</string>
+    <string name="apex_hc_ready">Workouts from Health Connect</string>
     <string name="apex_hc_check">Refresh</string>
     <string name="apex_hc_access">Access</string>
     <string name="apex_hc_loading">Loading…</string>
@@ -9,9 +9,16 @@
     <string name="apex_hc_none">No workouts in 24 h</string>
     <string name="apex_hc_expired">No recent workout data</string>
     <string name="apex_hc_error">Unable to read data</string>
-    <string name="apex_hc_duration">%1$d min ending at %2$s</string>
+    <string name="apex_hc_duration">%1$s · Ended at %2$s</string>
     <string name="apex_hc_steps">Steps %1$d</string>
     <string name="apex_hc_pulse">Avg pulse %1$d bpm</string>
     <string name="health_connect_rationale_title">Health Connect activity</string>
     <string name="health_connect_rationale_body">Tap Refresh to read workouts from the last 24 hours. For the most recent workout ending in the past two hours, AAPS shows the duration, step count and average heart rate. Data is read only while this screen is open. It is never used for insulin calculations. You can revoke permissions in Health Connect.</string>
+    <string name="apex_hc_checked">Checked at %1$s</string>
+    <string name="apex_hc_last">Activity · %1$s</string>
+    <string name="apex_hc_walk">Walking</string>
+    <string name="apex_hc_run">Running</string>
+    <string name="apex_hc_bike">Cycling</string>
+    <string name="apex_hc_swim">Swimming</string>
+    <string name="apex_hc_workout">Workout</string>
 </resources>

@@ -68,6 +68,7 @@ jobs:
             :implementation:testAndroidHostTest --tests 'app.aaps.implementation.telemetry.*' \
             :ui:testAndroidHostTest --tests '*HistoryArchive*Test*' --tests '*ReviewNotesTest*' --tests '*DailyProfileTest*' \
             --tests '*CarbReviewTest*' --tests '*OverviewEvidenceTest*' --tests '*EnhancedOverviewSectionTest*' --tests '*ActivityPanelTest*' \
+            --tests '*ApexHeaderTest*' --tests '*ApexOverviewInfoTest*' --tests '*OverviewScreenVariantsTest*' --tests '*OverviewSizeSweepTest*' \
             :plugins:main:testAndroidHostTest --tests '*FastCgmAnchorObservationTest*' \
             :app:testFullDebugUnitTest --tests '*ApexSettingsUpgradeTest*'
       - name: Upload test evidence

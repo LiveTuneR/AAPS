@@ -21,5 +21,6 @@ data class StatusItem(
     val icon: ImageVector,
     val compactAge: Boolean = true,     // Show age in collapsed view
     val compactLevel: Boolean = true,   // Show level in collapsed view
-    val expandedLevel: Boolean = true   // Show level in expanded view
+    val expandedLevel: Boolean = true,  // Show level in expanded view
+    val changedAt: Long? = null      // Timestamp of the recorded change event, if present
 )

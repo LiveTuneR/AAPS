@@ -212,6 +212,11 @@ class MainViewModel(
     val versionName: String get() = config.VERSION_NAME
     val calcProgressFlow: StateFlow<Int> = overviewDataCache.calcProgressFlow
 
+    // The header reuses the already published profile and loop result. No new collectors or calculations.
+    internal val overviewProfile get() = overviewDataCache.profileFlow
+    internal fun overviewDecision(now: Long) =
+        app.aaps.ui.compose.overview.overviewDecision(if (config.APS) loop.lastRun else null, now)
+
     // Flow-derived chip state: ticker + cache flows + expiry detection. Cold.
     private val chipStateFlow: Flow<ChipState> = combine(
         overviewDataCache.tempTargetFlow,

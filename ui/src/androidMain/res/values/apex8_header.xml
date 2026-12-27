@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex8_header_temp">Temp target</string>
+    <string name="apex8_header_adjusted">APS target</string>
+    <string name="apex8_header_base">(base %1$s)</string>
+    <string name="apex8_header_cr">Carb ratio · CR</string>
+    <string name="apex8_header_cr_units">g/%1$s</string>
+    <string name="apex8_header_requested">Requested</string>
+    <string name="apex8_header_requested_unit">Requested, %1$s</string>
+    <string name="apex8_header_smb_note">The requested SMB is an APS calculation. A separate chart entry does not confirm delivery of this request.</string>
+    <string name="apex8_header_calculation">APS calculation</string>
+    <string name="apex8_header_short_delta">Short average change</string>
+    <string name="apex8_header_long_delta">Long average change</string>
+    <string name="apex8_header_check_time">Check time</string>
+</resources>

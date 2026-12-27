@@ -70,7 +70,8 @@ internal fun EnhancedOverviewSection(
     basalText: String,
     smbSetting: Boolean,
     pumpActivity: String?,
-    expansion: MutableState<Boolean> = rememberOverviewExpansion()
+    expansion: MutableState<Boolean> = rememberOverviewExpansion(),
+    toolsOnly: Boolean = false
 ) {
     val preferences = LocalPreferences.current
     var open by expansion
@@ -122,6 +123,11 @@ internal fun EnhancedOverviewSection(
         // A sensor event can arrive between two ticks of the graph clock.
         val now = remember(tick, readings, buckets, bg.bgInfo?.timestamp) { date.now() }
         val evidence = remember(readings, buckets, now) { overviewEvidence(readings, buckets, now) }
+        if (toolsOnly) {
+            GlucoseEvidenceCard(evidence, bg.bgInfo?.timestamp, bg.timeAgoText, stale, sources, now)
+            PumpDiagnosticSummary(sources.info)
+            return@Column
+        }
         ActivityPanel()
 
         val iob by chipsViewModel.iobUiState.collectAsStateWithLifecycle()
@@ -235,9 +241,7 @@ internal fun EnhancedOverviewSection(
         )
         OverviewMetricGrid(entries, unknown)
         GlucoseEvidenceCard(evidence, bg.bgInfo?.timestamp, bg.timeAgoText, stale, sources, now)
-        sources.pumpDiagnostics?.let { provider ->
-            PumpDiagnosticSummary(provider, now, pumpDataTime, pumpActivity)
-        }
+        PumpDiagnosticSummary(sources.info)
     }
 }
 
