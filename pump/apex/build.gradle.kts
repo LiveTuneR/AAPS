@@ -24,5 +24,4 @@ dependencies {
     testImplementation(project(":shared:tests"))
     implementation(project(":core:utils"))
     implementation(project(":pump:common"))
-    implementation(libs.joda.time)
 }
