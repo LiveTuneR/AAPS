@@ -1,0 +1,9 @@
+<resources>
+    <string name="therapy_export_title">AAPS diagnostic archive</string>
+    <string name="therapy_export_detail">The ZIP contains health data, settings and algorithm decisions. It has no password. Save it only to a trusted location.</string>
+    <string name="therapy_export_gaps">The archive may have gaps. Check its error report.</string>
+    <string name="therapy_export_days">%1$d d</string>
+    <string name="therapy_export_action">Save ZIP</string>
+    <string name="therapy_export_done">Archive saved</string>
+    <string name="therapy_export_failed">Unable to save the archive. Check available storage and access to the folder.</string>
+</resources>

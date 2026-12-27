@@ -90,7 +90,9 @@ fun OverviewScreenStacked(
      * of the BG circle, where it is in the full bar too. Null while the full bar shows.
      */
     onCompactMenuClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detailedOverview: @Composable () -> Unit = {},
+    detailedOverviewEnabled: Boolean = false
 ) {
     val config = LocalConfig.current
     val bgInfoState by graphViewModel.bgInfoState.collectAsStateWithLifecycle()
@@ -109,8 +111,10 @@ fun OverviewScreenStacked(
         val pinned = maxHeight >= PINNED_LAYOUT_MIN_HEIGHT
         val scrollState = rememberScrollState()
         val graphs: @Composable () -> Unit = {
+            detailedOverview()
             GraphsSection(
                 graphViewModel = graphViewModel, isSimpleMode = isSimpleMode, iobText = iobUiState.text, cobText = cobUiState.text,
+                showOverviewLegend = detailedOverviewEnabled,
                 overlaidBarsHeight = overlaidBarsHeight
             )
         }

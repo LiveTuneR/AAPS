@@ -161,7 +161,8 @@ fun MainScreen(
     queueStatusText: AnnotatedString? = null,
     isPumpCommunicating: Boolean = false,
     onStopBolus: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overviewSources: app.aaps.ui.compose.overview.OverviewSources = app.aaps.ui.compose.overview.OverviewSources()
 ) {
     LocalDateUtil.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
@@ -390,6 +391,7 @@ fun MainScreen(
                         // time the bars show and hide.
                         overlaidBarsHeight = if (previewMode) with(density) { bottomBarHeightPx.toDp() } else 0.dp,
                         bolusState = bolusState,
+                        overviewSources = overviewSources,
                         pumpStatusText = pumpStatusText,
                         queueStatusText = queueStatusText,
                         isPumpCommunicating = isPumpCommunicating,

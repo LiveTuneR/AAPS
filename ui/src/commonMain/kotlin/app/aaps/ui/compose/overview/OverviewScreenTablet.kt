@@ -90,7 +90,9 @@ fun OverviewScreenTablet(
     eatReminderBanner: @Composable () -> Unit = {},
     /** Height of the bars drawn over the content in preview mode; both columns need it as extra space at their end. */
     overlaidBarsHeight: Dp = 0.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    detailedOverview: @Composable () -> Unit = {},
+    detailedOverviewEnabled: Boolean = false
 ) {
     val config = LocalConfig.current
     val bgInfoState by graphViewModel.bgInfoState.collectAsStateWithLifecycle()
@@ -212,6 +214,7 @@ fun OverviewScreenTablet(
                     expanded = statusExpanded,
                     onExpandedChange = { statusExpanded = it }
                 )
+                detailedOverview()
                 // The QuickLaunch toolbar is centred over both columns, so this one needs space at its end too,
                 // like the graphs column has
                 Spacer(Modifier.height(AapsSpacing.fabClearance + overlaidBarsHeight))
@@ -227,6 +230,7 @@ fun OverviewScreenTablet(
             ) {
                 GraphsSection(
                     graphViewModel = graphViewModel, isSimpleMode = isSimpleMode, iobText = iobUiState.text, cobText = cobUiState.text,
+                    showOverviewLegend = detailedOverviewEnabled,
                     overlaidBarsHeight = overlaidBarsHeight
                 )
             }

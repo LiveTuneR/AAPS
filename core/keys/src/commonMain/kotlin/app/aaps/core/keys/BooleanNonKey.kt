@@ -34,6 +34,8 @@ enum class BooleanNonKey(
     ExportCsvLocalEnabled("export_csv_local_enabled", true),
     ExportCsvCloudEnabled("export_csv_cloud_enabled", false),
 
+    OverviewEnhanced("overview_enhanced_apex7", false),
+
     AllowHardwarePump("allow_hardware_pump", false),
 
     // Set (committed) right before a startup VACUUM and cleared after it finishes. If it is still

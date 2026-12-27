@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="driver_status_title">Связь с помпой на %1$s</string>
+    <string name="driver_status_link">%1$s · Команд в очереди %2$d</string>
+    <string name="driver_status_stopped">Драйвер остановлен</string>
+    <string name="driver_status_disconnected">Нет соединения</string>
+    <string name="driver_status_connecting">Подключение</string>
+    <string name="driver_status_handshaking">Проверка соединения</string>
+    <string name="driver_status_ready">Соединение установлено</string>
+    <string name="driver_status_incompatible">Несовместимая версия</string>
+    <string name="driver_status_backoff">Ожидание повторного подключения</string>
+    <string name="driver_status_reconciliation">Результат болюса не подтверждён. Проверьте историю помпы.</string>
+    <string name="driver_status_wait">Ожидание ответа · %1$d с</string>
+    <string name="driver_status_software">Прошивка %1$s · Протокол %2$s</string>
+</resources>

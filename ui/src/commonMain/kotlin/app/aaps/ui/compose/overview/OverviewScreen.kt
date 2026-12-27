@@ -117,7 +117,8 @@ fun OverviewScreen(
      * in landscape) over the two-column layout too. Null while it shows.
      */
     onCompactMenuClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overviewSources: OverviewSources = OverviewSources()
 ) {
     var showNotificationSheet by remember { mutableStateOf(false) }
     var showPumpActivityDialog by remember { mutableStateOf(false) }
@@ -154,6 +155,25 @@ fun OverviewScreen(
         ?.let { it == tempTargetRecordId && it > 0 } == true
     val profileSceneManaged = activeSceneState?.scopedRecords?.psId
         ?.let { it == profilePsId && it > 0 } == true
+
+    val expansion = rememberOverviewExpansion()
+    val detailedOverview: @Composable () -> Unit = {
+        EnhancedOverviewSection(
+            graphViewModel = graphViewModel,
+            chipsViewModel = chipsViewModel,
+            statusViewModel = statusViewModel,
+            sources = overviewSources,
+            expansion = expansion,
+            profile = profileName,
+            target = tempTargetText,
+            targetState = tempTargetState,
+            mode = runningModeText,
+            basalState = tbrState,
+            basalText = tbrText,
+            smbSetting = smbEnabled,
+            pumpActivity = pumpStatusText.takeIf { isPumpCommunicating }
+        )
+    }
 
     val isLandscape = isLandscape()
     val isTablet = smallestScreenWidthDp() >= TABLET_MIN_SW_DP
@@ -206,6 +226,8 @@ fun OverviewScreen(
                     endSceneEnabled = endSceneEnabled,
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
+                    detailedOverview = detailedOverview,
+                    detailedOverviewEnabled = expansion.value,
                     eatReminderBanner = eatReminderBanner,
                     overlaidBarsHeight = overlaidBarsHeight
                 )
@@ -247,6 +269,8 @@ fun OverviewScreen(
                     endSceneEnabled = endSceneEnabled,
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
+                    detailedOverview = detailedOverview,
+                    detailedOverviewEnabled = expansion.value,
                     eatReminderBanner = eatReminderBanner,
                     overlaidBarsHeight = overlaidBarsHeight,
                     calcProgress = calcProgress,
@@ -290,6 +314,8 @@ fun OverviewScreen(
                     endSceneEnabled = endSceneEnabled,
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
+                    detailedOverview = detailedOverview,
+                    detailedOverviewEnabled = expansion.value,
                     eatReminderBanner = eatReminderBanner,
                     overlaidBarsHeight = overlaidBarsHeight,
                     calcProgress = calcProgress,

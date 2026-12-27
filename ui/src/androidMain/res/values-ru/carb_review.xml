@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_title">Глюкоза после записи углеводов</string>
+    <string name="review_range">Последние 96 часов · 4 часа на запись</string>
+    <string name="review_expanded">Развёрнуто</string>
+    <string name="review_collapsed">Свёрнуто</string>
+    <string name="review_error">Не удалось прочитать историю. Попробуйте обновить данные.</string>
+    <string name="review_empty">За 96 часов нет записей с положительным количеством углеводов.</string>
+    <string name="review_refresh">Обновить историю</string>
+    <string name="review_asof">История на %1$s</string>
+    <string name="review_older">Раньше</string>
+    <string name="review_newer">Позже</string>
+    <string name="review_index">%1$d / %2$d</string>
+    <string name="review_event">%1$s  ·  %2$s г</string>
+    <string name="review_extended">Длительные углеводы</string>
+    <string name="review_overlap">В этом интервале есть ещё запись углеводов. Причина ввода неизвестна.</string>
+    <string name="review_units">Глюкоза по сенсору, %1$s</string>
+    <string name="review_start">При записи</string>
+    <string name="review_minute">+%1$d мин</string>
+    <string name="review_missing">Нет данных</string>
+    <string name="review_pending">С момента записи прошло меньше четырёх часов.</string>
+    <string name="review_gaps">В показаниях сенсора есть пропуски.</string>
+    <string name="review_counts">Обычные болюсы (±30 мин)   %1$d\nЗаписи SMB (0–240 мин)   %2$d</string>
+    <string name="review_note">Показан последний замер на каждую отметку времени, давностью до 5 минут. Записи могут пересекаться. Они не подтверждают приём пищи или доставку инсулина. История не предназначена для расчёта коррекции.</string>
+    <string name="review_previous">Предыдущая запись углеводов примерно за %1$d мин</string>
+    <string name="review_export">Сохранить выборку в CSV (%1$d)</string>
+    <string name="review_export_hint">Файл содержит личные данные. Время в UTC, глюкоза в мг/дл.</string>
+    <string name="review_export_done">Файл сохранён.</string>
+    <string name="review_export_failed">Файл мог сохраниться частично. Выберите другое место.</string>
+</resources>

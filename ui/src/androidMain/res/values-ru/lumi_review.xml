@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lumi_title">История Lumiflex</string>
+    <string name="lumi_subtitle">Заполнение пропусков из памяти текущего сенсора</string>
+    <string name="lumi_note">За последние 7 суток, кроме последних 5 минут. Сверяем границы каждого разрыва. Импортированные точки хранятся отдельно, только для просмотра. Они не влияют на дозы и тревоги.</string>
+    <string name="lumi_open">Открыть историю</string>
+    <string name="lumi_close">Свернуть</string>
+    <string name="lumi_request">Сверить с Lumiflex</string>
+    <string name="lumi_install">Проверьте, что установлены совместимые подписанные версии Lumiflex и AAPS.</string>
+    <string name="lumi_busy">Дождитесь нового показания и завершения синхронизации сенсора.</string>
+    <string name="lumi_empty">За этот период нет показаний.</string>
+    <string name="lumi_no_sensor">Нет доступа к действующему сенсору.</string>
+    <string name="lumi_ambiguous">Обнаружены противоречия в истории сенсора. Данные не изменены.</string>
+    <string name="lumi_read_error">Не удалось проверить историю. Повторите сверку перед сохранением.</string>
+    <string name="lumi_cancelled">Запрос отменён.</string>
+    <string name="lumi_summary">Получено %1$d · Совпало %2$d · Расхождений и исключений %3$d</string>
+    <string name="lumi_available">Показаний для сверки — %1$d, разрывов — %2$d</string>
+    <string name="lumi_no_matches">Нет пропусков с двумя совпадающими границами. Возможно, по текущему сенсору пропусков нет.</string>
+    <string name="lumi_range">%1$s – %2$s\nДоступно минут %3$d из %4$d</string>
+    <string name="lumi_collapse">Свернуть список</string>
+    <string name="lumi_all">Все интервалы</string>
+    <string name="lumi_save">Сохранить в архив просмотра</string>
+    <string name="lumi_discard">Отмена</string>
+    <string name="lumi_success">Добавлено новых точек — %1$d. Сохранённые ранее не дублируются.</string>
+    <string name="lumi_delete">Очистить архив Lumi</string>
+    <string name="lumi_delete_note">Удалить только импортированные точки? Исходные данные AAPS и Lumiflex сохранятся.</string>
+    <string name="lumi_removed">Архив просмотра очищен.</string>
+    <string name="lumi_earlier">Раньше</string>
+    <string name="lumi_later">Позже</string>
+    <string name="lumi_legend">● AAPS %1$d   ○ Архив Lumi %2$d\nЛинии на %3$s и %4$s</string>
+    <string name="lumi_sample">Архив Lumi · %1$s · %2$s</string>
+    <string name="lumi_native">AAPS · %1$s · %2$s</string>
+</resources>

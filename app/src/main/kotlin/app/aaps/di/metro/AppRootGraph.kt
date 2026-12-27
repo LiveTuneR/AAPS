@@ -437,6 +437,7 @@ interface AppRootGraph : MetroViewModelMultibindings {
     val clientControlActionDispatcher: ClientControlActionDispatcher
     val nsClient: NsClient
     val profileFunction: ProfileFunction
+    val therapyTelemetryCollector: app.aaps.implementation.telemetry.TherapyTelemetryCollector
     val versionCheckerUtils: VersionCheckerUtils
     val storage: Storage
     val receiverStatusStore: ReceiverStatusStore

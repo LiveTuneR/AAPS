@@ -82,6 +82,7 @@ kotlin {
         androidMain {
             dependencies {
                 implementation(libs.androidx.activity.compose)
+                implementation("androidx.health.connect:connect-client:1.1.0")
                 api(libs.jetbrains.compose.runtime)
                 api(libs.androidx.lifecycle.runtime.compose)
                 api(libs.jetbrains.compose.ui.tooling.preview)

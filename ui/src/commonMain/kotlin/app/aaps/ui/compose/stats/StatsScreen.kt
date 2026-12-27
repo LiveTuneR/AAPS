@@ -276,6 +276,7 @@ private fun TimeInRangeTab(state: StatsUiState) {
 @Composable
 private fun GlucoseTab(state: StatsUiState, viewModel: StatsViewModel) {
     StatsPage {
+        PlatformHistory(viewModel)
         StatsSection(title = stringResource(UiStrings.agp)) {
             AGPStats(
                 selectedRange = state.agpRange,
@@ -299,6 +300,9 @@ private fun GlucoseTab(state: StatsUiState, viewModel: StatsViewModel) {
         }
     }
 }
+
+@Composable
+internal expect fun PlatformHistory(viewModel: StatsViewModel)
 
 /** One tab: its sections, scrolling on their own. */
 @Composable

@@ -16,11 +16,18 @@ internal class PumpTypeExtensionTest {
 
     @Test
     fun `entity round trip is stable for every value`() {
-        // The two enums have the same 37 values and toDb() is injective, so the mapping is a clean
-        // bijection — every entity value round-trips too.
         InterfaceIDs.PumpType.entries.forEach { original ->
+            assertEquals(original, InterfaceIDs.PumpType.fromString(original.name))
             assertEquals(original, original.fromDb().toDb())
         }
+    }
+
+    @Test
+    fun `historical Apex and Medtrum identifiers keep their exact meaning`() {
+        assertEquals(PumpType.APEX_TRUCARE_III, InterfaceIDs.PumpType.fromString("APEX_TRUCARE_III")?.fromDb())
+        assertEquals("APEX_TRUCARE_III", PumpType.APEX_TRUCARE_III.toDb().name)
+        assertEquals(PumpType.MEDTRUM_NANO, InterfaceIDs.PumpType.fromString("MEDTRUM")?.fromDb())
+        assertEquals("MEDTRUM", PumpType.MEDTRUM_NANO.toDb().name)
     }
 
     @Test

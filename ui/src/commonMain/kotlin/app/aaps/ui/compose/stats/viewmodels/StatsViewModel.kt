@@ -79,7 +79,7 @@ class StatsViewModel(
     private val tddCalculator: TddCalculator,
     private val tirCalculator: TirCalculator,
     private val dexcomTirCalculator: DexcomTirCalculator,
-    private val persistenceLayer: PersistenceLayer,
+    internal val persistenceLayer: PersistenceLayer,
     val rh: TextResolver,
     private val uel: UserEntryLogger,
     val dateUtil: DateUtil,

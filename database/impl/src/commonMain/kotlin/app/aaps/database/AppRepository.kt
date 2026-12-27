@@ -350,6 +350,9 @@ class AppRepository internal constructor(
     suspend fun compatGetBgReadingsDataFromTime(timestamp: Long, ascending: Boolean): List<GlucoseValue> =
         database.glucoseValueDao.compatGetBgReadingsDataFromTime(timestamp).reversedIf(!ascending)
 
+    suspend fun getRecordedMinutesForReview(start: Long, end: Long): List<GlucoseValue> =
+        database.glucoseValueDao.getRecordedMinutesForReview(start, end)
+
     suspend fun compatGetBgReadingsDataFromTime(start: Long, end: Long, ascending: Boolean): List<GlucoseValue> =
         database.glucoseValueDao.compatGetBgReadingsDataFromTime(start, end).reversedIf(!ascending)
 

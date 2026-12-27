@@ -38,6 +38,9 @@ internal interface GlucoseValueDao : TraceableDao<GlucoseValue> {
     @Query("SELECT * FROM $TABLE_GLUCOSE_VALUES WHERE (timestamp BETWEEN :start AND :end) AND (isValid = 1) AND (+referenceId IS NULL) AND (value >= 39) ORDER BY timestamp ASC")
     suspend fun compatGetBgReadingsDataFromTime(start: Long, end: Long): List<GlucoseValue>
 
+    @Query("SELECT * FROM $TABLE_GLUCOSE_VALUES WHERE timestamp BETWEEN :start AND :end AND +referenceId IS NULL ORDER BY timestamp ASC")
+    suspend fun getRecordedMinutesForReview(start: Long, end: Long): List<GlucoseValue>
+
     // for WS we need 1 record only
     @Query("SELECT * FROM $TABLE_GLUCOSE_VALUES WHERE id > :id ORDER BY id ASC limit 1")
     suspend fun getNextModifiedOrNewAfter(id: Long): GlucoseValue?

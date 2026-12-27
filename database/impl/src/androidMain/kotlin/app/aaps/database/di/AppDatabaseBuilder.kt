@@ -34,7 +34,7 @@ open class AppDatabaseBuilder {
                     createCustomIndexes(connection)
                 }
             })
-            .fallbackToDestructiveMigration(false)
+            // Missing migration paths must fail without recreating the therapy database.
             .build()
 
     /**

@@ -30,6 +30,7 @@ android {
     namespace = "app.aaps.wear"
 
     defaultConfig {
+        buildConfigField("String", "SOURCE_SHA", "\"${providers.git("rev-parse", "HEAD") ?: error("Missing commit")}\"")
         minSdk = Versions.wearMinSdk
         targetSdk = Versions.wearTargetSdk
 

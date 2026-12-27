@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_lumi_toggle">Include Lumi archive</string>
+    <string name="history_lumi_count">Lumi archive readings · %1$d</string>
+    <string name="history_lumi_short">Lumi %1$d</string>
+    <string name="daily_agp_title">Daily profile by interval</string>
+    <string name="daily_agp_period">14 complete days · Median and quartiles</string>
+    <string name="daily_agp_dates">%1$s – %2$s · Days with data %3$d/14</string>
+    <string name="daily_agp_empty">No sensor data for these days.</string>
+    <string name="daily_agp_step">%1$d min</string>
+    <string name="daily_agp_legend">Median in %1$s · Shading shows the middle 50%%. Dots mark intervals with Lumi readings.</string>
+    <string name="daily_agp_accessible">Intervals with data %1$d of %2$d. Use Earlier or Later to inspect each interval.</string>
+    <string name="daily_agp_median">Median %1$s %2$s</string>
+    <string name="daily_agp_quartiles">P25–P75  %1$s – %2$s · Days %3$d/14</string>
+    <string name="daily_agp_method">Each day has equal weight. The chart uses the median for each interval of each day, then nearest-rank percentiles. Local time. Empty intervals stay blank.</string>
+    <string name="daily_agp_hide">Hide daily coverage</string>
+    <string name="daily_agp_coverage">Show daily coverage</string>
+    <string name="daily_agp_coverage_note">Five-minute intervals with at least one reading divided by all intervals that day. Lumi counts individual archive readings.</string>
+    <string name="review_tag_unknown">Unknown</string>
+    <string name="review_tag_with">With food</string>
+    <string name="review_tag_without">Without food</string>
+    <string name="review_filter_all">All</string>
+    <string name="review_filter_repeat">Repeat within 3 h</string>
+    <string name="review_filter_gaps">Sensor gaps</string>
+    <string name="review_filtered_empty">No entries match this filter.</string>
+    <string name="review_tag_explain">Your label stays on this device and does not change therapy. Choose Unknown to clear it.</string>
+    <string name="review_tag_error">Could not read or save labels. Refresh history and try again.</string>
+    <string name="review_span">Lowest %1$s · Highest %2$s</string>
+    <string name="review_axis">Hours since entry · Gaps over 5 min break the line. Rings mark Lumi readings.</string>
+    <string name="review_lumi_value">%1$s · Lumi</string>
+</resources>

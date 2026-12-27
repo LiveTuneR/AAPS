@@ -244,6 +244,7 @@ class MetroGraphs(
     val objectives: Objectives get() = root.objectivesPlugin
 
     val profileFunction: ProfileFunction get() = root.profileFunction
+    val therapyTelemetryCollector: app.aaps.implementation.telemetry.TherapyTelemetryCollector get() = root.therapyTelemetryCollector
     val versionCheckerUtils: VersionCheckerUtils get() = root.versionCheckerUtils
     val nsIncomingDataProcessor: NsIncomingDataProcessor get() = root.nsIncomingDataProcessor
     val automation: Automation get() = root.automation

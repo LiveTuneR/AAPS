@@ -816,6 +816,10 @@ class PersistenceLayerImpl(
         repository.getNextSyncElementGlucoseValue(id)?.let { pair -> Pair(pair.first.fromDb(), pair.second.fromDb()) }
     }
 
+    override suspend fun getRecordedMinutesForReview(start: Long, end: Long): List<GV> = withContext(aapsIoDispatcher) {
+        repository.getRecordedMinutesForReview(start, end).map { it.fromDb() }
+    }
+
     override suspend fun getBgReadingsDataFromTimeToTime(start: Long, end: Long, ascending: Boolean): List<GV> = withContext(aapsIoDispatcher) {
         repository.compatGetBgReadingsDataFromTime(start, end, ascending).map { it.fromDb() }
     }

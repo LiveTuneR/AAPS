@@ -239,6 +239,14 @@ fun OverviewScreen(
         treatmentButtonsDef = builtInSearchables.treatmentButtons,
         // Pump activity
         bolusState = bolusState,
+        overviewSources = app.aaps.ui.compose.overview.OverviewSources(
+            glucose = bgSourcePlugin?.name,
+            glucoseWarning = bgQualityBadgeDescription,
+            pump = pumpPlugin?.name?.takeUnless { config.AAPSCLIENT },
+            pumpDataTime = if (config.AAPSCLIENT) null else activePlugin.activePump.lastDataTime,
+            pumpDiagnostics = if (config.AAPSCLIENT) null else pumpPlugin as? app.aaps.core.interfaces.pump.PumpDiagnostics,
+            algorithm = if (config.APS) (activePlugin.activeAPS as? PluginBase)?.name else null
+        ),
         pumpStatusText = pumpStatusBanner?.text ?: "",
         queueStatusText = pumpQueueStatus,
         isPumpCommunicating = pumpStatusBanner != null,

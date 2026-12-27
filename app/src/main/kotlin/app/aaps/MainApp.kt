@@ -31,6 +31,7 @@ import app.aaps.core.interfaces.notifications.NotificationId
 import app.aaps.core.interfaces.notifications.NotificationLevel
 import app.aaps.core.interfaces.pump.emulator.PumpEmulators
 import app.aaps.core.interfaces.rx.events.EventAppInitialized
+import app.aaps.core.interfaces.telemetry.TherapyTelemetryOwner
 import app.aaps.core.interfaces.tempTargets.toJson
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.BooleanNonKey
@@ -94,7 +95,7 @@ import android.content.res.Configuration as ResourcesConfiguration
 import app.aaps.core.interfaces.R as InterfacesR
 import app.aaps.core.ui.R as CoreUiR
 
-class MainApp : Application(), MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
+class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
 
     companion object {
 
@@ -107,6 +108,7 @@ class MainApp : Application(), MetroMemberInjector, MetroViewModelFactoryOwner, 
         if (AndroidStorage.failure != null && target is ComposeMainActivity) true
         else metroGraphs.injectMembers(target)
 
+    override val therapyTelemetry get() = metroGraphs.therapyTelemetryCollector.telemetry
     override val metroViewModelFactory: MetroViewModelFactory get() = metroGraphs.viewModelFactory
 
     /**
@@ -529,6 +531,11 @@ class MainApp : Application(), MetroMemberInjector, MetroViewModelFactoryOwner, 
         passwordResetCheck()
         exportPasswordResetCheck()
         config.initCompleted()
+        try {
+            metroGraphs.therapyTelemetryCollector.start()
+        } catch (e: Exception) {
+            aapsLogger.error(LTag.CORE, "Telemetry unavailable: " + e.javaClass.simpleName)
+        }
         rxBus.send(EventAppInitialized())
         aapsLogger.debug("doInit end")
     }
@@ -961,6 +968,7 @@ class MainApp : Application(), MetroMemberInjector, MetroViewModelFactoryOwner, 
 
     override fun onTerminate() {
         aapsLogger.debug(LTag.CORE, "onTerminate")
+        if (AndroidStorage.failure == null) metroGraphs.therapyTelemetryCollector.stop()
         handler.removeCallbacksAndMessages(null)
         handler.looper.quitSafely()
         unregisterReceivers()

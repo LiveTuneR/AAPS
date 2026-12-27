@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lumi_title">Lumiflex history</string>
+    <string name="lumi_subtitle">Fill gaps in your review from the current sensor</string>
+    <string name="lumi_note">Last seven days except the newest five minutes. Only gaps between matching readings are eligible. Imported points are kept separately for display and never used for dosing or alerts.</string>
+    <string name="lumi_open">Review history</string>
+    <string name="lumi_close">Close</string>
+    <string name="lumi_request">Check with Lumiflex</string>
+    <string name="lumi_install">Check that the compatible signed versions of Lumiflex and AAPS are installed.</string>
+    <string name="lumi_busy">Wait for a new reading and for sensor synchronization to finish.</string>
+    <string name="lumi_empty">No readings for this time range.</string>
+    <string name="lumi_no_sensor">Current sensor unavailable.</string>
+    <string name="lumi_ambiguous">Sensor history is inconsistent. No changes were made.</string>
+    <string name="lumi_read_error">Unable to verify the history. Check it again before saving.</string>
+    <string name="lumi_cancelled">Request cancelled.</string>
+    <string name="lumi_summary">%1$d received · %2$d matched · %3$d conflicting or excluded</string>
+    <string name="lumi_available">%1$d readings in %2$d gaps</string>
+    <string name="lumi_no_matches">No gaps with two matching boundaries were found. There may be no missing data for the current sensor.</string>
+    <string name="lumi_range">%1$s – %2$s\nAvailable minutes %3$d / %4$d</string>
+    <string name="lumi_collapse">Show fewer</string>
+    <string name="lumi_all">Show all gaps</string>
+    <string name="lumi_save">Merge into review archive</string>
+    <string name="lumi_discard">Cancel</string>
+    <string name="lumi_success">New readings saved — %1$d. Previously saved readings are not counted twice.</string>
+    <string name="lumi_delete">Clear Lumi archive</string>
+    <string name="lumi_delete_note">Delete only the separate display archive? Original AAPS and Lumiflex readings will remain intact.</string>
+    <string name="lumi_removed">Display archive cleared.</string>
+    <string name="lumi_earlier">Earlier</string>
+    <string name="lumi_later">Later</string>
+    <string name="lumi_legend">● AAPS %1$d   ○ Lumi archive %2$d\nReference lines at %3$s and %4$s</string>
+    <string name="lumi_sample">Lumi archive · %1$s · %2$s</string>
+    <string name="lumi_native">AAPS · %1$s · %2$s</string>
+</resources>

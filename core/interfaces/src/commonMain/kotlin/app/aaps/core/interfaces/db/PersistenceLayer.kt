@@ -515,6 +515,9 @@ interface PersistenceLayer {
      * @return database record
      */
     suspend fun getNextSyncElementGlucoseValue(id: Long): Pair<GV, GV>?
+    /** Review only. Includes invalidated minutes so an imported copy cannot undo a deletion. */
+    suspend fun getRecordedMinutesForReview(start: Long, end: Long): List<GV>
+
     suspend fun getBgReadingsDataFromTimeToTime(start: Long, end: Long, ascending: Boolean): List<GV>
     suspend fun getBgReadingsDataFromTime(timestamp: Long, ascending: Boolean): List<GV>
     suspend fun getBgReadingByNSId(nsId: String): GV?

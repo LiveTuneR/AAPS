@@ -63,6 +63,7 @@ android {
     namespace = "app.aaps"
 
     defaultConfig {
+        buildConfigField("String", "SOURCE_SHA", "\"${providers.git("rev-parse", "HEAD") ?: error("Missing commit")}\"")
         minSdk = Versions.minSdk
         targetSdk = Versions.targetSdk
 

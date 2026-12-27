@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_title">Glucose after a carb entry</string>
+    <string name="review_range">Last 96 hours · 4 hours per entry</string>
+    <string name="review_expanded">Expanded</string>
+    <string name="review_collapsed">Collapsed</string>
+    <string name="review_error">Could not read the history. Try refreshing.</string>
+    <string name="review_empty">No positive carb entries in the last 96 hours.</string>
+    <string name="review_refresh">Refresh history</string>
+    <string name="review_asof">History as of %1$s</string>
+    <string name="review_older">Earlier</string>
+    <string name="review_newer">Later</string>
+    <string name="review_index">%1$d / %2$d</string>
+    <string name="review_event">%1$s  ·  %2$s g</string>
+    <string name="review_extended">Extended carbs</string>
+    <string name="review_overlap">Another carb entry follows in this window. It may refer to a different event.</string>
+    <string name="review_units">Sensor glucose, %1$s</string>
+    <string name="review_start">At entry</string>
+    <string name="review_minute">+%1$d min</string>
+    <string name="review_missing">No data</string>
+    <string name="review_pending">The 4-hour window is still in progress.</string>
+    <string name="review_gaps">Sensor data is incomplete.</string>
+    <string name="review_counts">Normal bolus records (±30 min)   %1$d\nSMB records (0–240 min)   %2$d</string>
+    <string name="review_note">Last reading at or before each time, up to 5 minutes earlier. Records may overlap. They do not prove food intake or insulin delivery. History only, not a basis for a correction.</string>
+    <string name="review_previous">Previous carb entry about %1$d min earlier</string>
+    <string name="review_export">Save filtered CSV (%1$d)</string>
+    <string name="review_export_hint">Contains private health data. Times in UTC and glucose in mg/dL.</string>
+    <string name="review_export_done">File saved.</string>
+    <string name="review_export_failed">The file may be incomplete. Choose a new location.</string>
+</resources>

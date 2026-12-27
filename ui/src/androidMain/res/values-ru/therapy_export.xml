@@ -1,0 +1,9 @@
+<resources>
+    <string name="therapy_export_title">Архив работы AAPS</string>
+    <string name="therapy_export_detail">В ZIP входят медицинские данные, настройки и решения алгоритма. Архив без пароля. Сохраняйте его только в доверенном месте.</string>
+    <string name="therapy_export_gaps">В архиве возможны пропуски. Проверьте раздел ошибок в отчёте.</string>
+    <string name="therapy_export_days">%1$d дн.</string>
+    <string name="therapy_export_action">Сохранить ZIP</string>
+    <string name="therapy_export_done">Архив сохранён</string>
+    <string name="therapy_export_failed">Не удалось сохранить архив. Проверьте свободное место и доступ к папке.</string>
+</resources>
