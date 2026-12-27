@@ -48,7 +48,13 @@ jobs:
       - name: Prepare Gradle and the Android platform
         run: |
           chmod +x gradlew
-          sdkmanager "platforms;android-37.1" "build-tools;37.0.0"
+          # Hosted runners install the SDK CLI outside PATH. AGP can also install licensed packages.
+          sdk_cli=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -print 2>/dev/null | sort -V | tail -n 1 || true)
+          if [[ -x "$sdk_cli" ]]; then
+            "$sdk_cli" --sdk_root="$ANDROID_HOME" "platforms;android-37.1" "build-tools;37.0.0"
+          else
+            echo "Using the Android Gradle plugin SDK installer"
+          fi
           mkdir -p ~/.gradle
           cat >> ~/.gradle/gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx5g -XX:+UseParallelGC -Xss4m
