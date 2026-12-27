@@ -88,7 +88,7 @@ internal fun EnhancedOverviewSection(
         Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Surface(
+        if (!toolsOnly) Surface(
             modifier = Modifier.fillMaxWidth().testTag("apex8-overview-toggle")
                 .semantics { stateDescription = state }
                 .clickable(role = Role.Button) {

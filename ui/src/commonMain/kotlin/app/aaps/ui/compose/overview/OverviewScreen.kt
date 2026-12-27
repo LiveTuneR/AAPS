@@ -1,6 +1,8 @@
 package app.aaps.ui.compose.overview
 
 import app.aaps.core.ui.compose.LocalConfig
+import app.aaps.core.ui.compose.LocalPreferences
+import app.aaps.core.keys.BooleanNonKey
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -158,6 +160,8 @@ fun OverviewScreen(
         ?.let { it == profilePsId && it > 0 } == true
 
     val expansion = rememberOverviewExpansion()
+    val preferences = LocalPreferences.current
+    val nativeHeader = remember(preferences) { mutableStateOf(preferences.get(BooleanNonKey.OverviewApexNativeHeader)) }
     val details: @Composable (Boolean) -> Unit = { toolsOnly ->
         EnhancedOverviewSection(
             graphViewModel = graphViewModel,
@@ -319,7 +323,14 @@ fun OverviewScreen(
                     endSceneEnabled = endSceneEnabled,
                     commandsAllowed = commandsAllowed,
                     formatDuration = formatDuration,
-                    detailedOverview = { details(expansion.value && !LocalConfig.current.AAPSCLIENT) },
+                    nativeHeader = nativeHeader.value,
+                    detailedOverview = {
+                        if (LocalConfig.current.AAPSCLIENT) details(false)
+                        else {
+                            ApexViewPicker(expansion, nativeHeader)
+                            if (expansion.value) details(true)
+                        }
+                    },
                     detailedOverviewEnabled = expansion.value,
                     eatReminderBanner = eatReminderBanner,
                     overlaidBarsHeight = overlaidBarsHeight,

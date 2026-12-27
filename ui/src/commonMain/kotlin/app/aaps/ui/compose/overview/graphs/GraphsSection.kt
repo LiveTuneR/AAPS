@@ -1,5 +1,7 @@
 package app.aaps.ui.compose.overview.graphs
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -71,6 +74,7 @@ import app.aaps.core.ui.compose.NumberInputRow
 import app.aaps.core.ui.compose.rowAction
 import app.aaps.core.ui.compose.stringResource
 import app.aaps.ui.UiStrings
+import app.aaps.ui.compose.overview.apexPalette
 import com.patrykandpatrick.vico.compose.cartesian.Scroll
 import com.patrykandpatrick.vico.compose.cartesian.Zoom
 import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
@@ -474,10 +478,19 @@ fun GraphsSection(
     // Set by the BG graph, read by every graph
     val inspect = remember { GraphInspectState() }
 
+    val graphFrame = if (showRanges) {
+        val colors = apexPalette()
+        val shape = RoundedCornerShape(18.dp)
+        // The toolbar clearance stays outside the panel. Keep Vico's inspection overlay unclipped.
+        Modifier.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 48.dp + overlaidBarsHeight)
+            .background(colors.panel, shape)
+            .border(1.dp, colors.outline, shape)
+            .padding(horizontal = 8.dp, vertical = 7.dp)
+    } else Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = if (legendWidth > 0.dp) 6.dp else 16.dp, vertical = 8.dp)
+            .then(graphFrame)
             .stopsBgFling(bgScrollForwarder)
             .closesInspectPillOnTouch(inspect)
     ) {
@@ -575,7 +588,7 @@ fun GraphsSection(
             else stringResource(UiStrings.a11y_predictions, predictionSentences.joinToString(" "))
 
         LeftToRight {
-            OverviewGraphRow(legendWidth, "legend-bg", legend = {
+            OverviewGraphRow(legendWidth, "legend-bg", showRanges, legend = {
                 GlucoseGraphLegend(graphViewModel, bgInfoState, predictionsVisible && predictions.isNotEmpty(), overviewTarget)
             }) {
                 Box(
@@ -666,7 +679,7 @@ fun GraphsSection(
         for (i in 0 until activeCount) {
             val secondary = graphConfig.secondaryGraphs[i]
             LeftToRight {
-                OverviewGraphRow(legendWidth, "legend-secondary-$i", legend = {
+                OverviewGraphRow(legendWidth, "legend-secondary-$i", showRanges, legend = {
                     val colors = rememberSeriesColors()
                     secondary.series.forEach { type ->
                         val label = stringResource(when (type) {
@@ -679,12 +692,21 @@ fun GraphsSection(
                             SeriesType.COB -> cobText
                             else -> null
                         }
-                        OverviewLegendItem(label, amount, colors.colorFor(type))
+                        val mark = when (type) {
+                            SeriesType.COB, SeriesType.STEPS -> LegendMark.STEP
+                            SeriesType.ABS_IOB, SeriesType.VAR_SENSITIVITY -> LegendMark.DASH
+                            else -> LegendMark.LINE
+                        }
+                        OverviewLegendItem(label, amount, colors.colorFor(type), mark)
                     }
                 }) {
                     Box(
                         modifier = Modifier
-                            .pullUp(if (i == 0) FIRST_GRAPH_PULL_UP else GRAPH_OVERLAP)
+                            .pullUp(when {
+                                showRanges && legendWidth == 0.dp -> 0.dp
+                                i == 0 -> FIRST_GRAPH_PULL_UP
+                                else -> GRAPH_OVERLAP
+                            })
                             .graphInspectTouch(inspect)
                             .scrollsBgGraph(bgScrollForwarder, inspect, graphViewModel::onGraphInteraction)
                     ) {
@@ -702,7 +724,7 @@ fun GraphsSection(
                         )
                         GraphNameRow(
                             name = seriesListLabel(secondary.series),
-                            labelInLegend = legendWidth > 0.dp,
+                            labelInLegend = showRanges,
                             onEdit = if (isSimpleMode) null else ({ editingGraphIndex = i }),
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -803,7 +825,7 @@ fun GraphsSection(
             )
         }
         // Spacer so the last graph / Add button isn't covered by QuickLaunch toolbar
-        Spacer(Modifier.height(48.dp + overlaidBarsHeight))
+        if (!showRanges) Spacer(Modifier.height(48.dp + overlaidBarsHeight))
     }
 }
 

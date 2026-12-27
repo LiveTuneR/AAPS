@@ -194,7 +194,7 @@
     <string name="wizard_calc_with_ic" comment="Line of the bolus wizard calculation. %1$s=what the insulin is for, %2$s=insulin to carb ratio used. Example: COB (IC: 10.0)">%1$s (IC: %2$s)</string>
     <string name="wizard_calc_carbs_with_ic" comment="Line of the bolus wizard calculation for the carbs eaten now. %1$s=Carbs, %2$s=amount with unit, %3$s=insulin to carb ratio used. Example: Carbs 20 g (IC: 10.0)">%1$s %2$s (IC: %3$s)</string>
     <string name="wizard_carbs_type_bread_desc">100% быстрых углеводов, без медленных углеводов</string>
-    <string name="wizard_carbs_type_desc" comment="What the cake or pizza carb type does. %1$d=percent the carbs are reduced by, %2$d=percent added as eCarbs, %3$d=minutes until the eCarbs start, %4$d=hours they are spread over. Example: Carbs reduced by 10%, added eCarbs 20% delayed 60 min for 2 h">Углеводы уменьшены на %1$d%%, добавлены растянутые углеводы %2$d%% с задержкой %3$d мин на %4$d ч</string>
+    <string name="wizard_carbs_type_desc" comment="What the cake or pizza carb type does. %1$d=percent the carbs are reduced by, %2$d=percent added as eCarbs, %3$d=minutes until the eCarbs start, %4$d=hours they are spread over. Example: Carbs reduced by 10%, added eCarbs 20% delayed 60 min for 2 h">Углеводы уменьшены на %1$d%%, добавлены длительные углеводы %2$d%% с задержкой %3$d мин на %4$d ч</string>
     <string name="wizard_include_info">Нажмите для включения/исключения из расчета:\n• ГК — гликемия (ВКЛ при запуске)\n• ВЦ — временная цель (ВКЛ при запуске)\n• Тренд — тренд гликемии (запомнено последнее состояние)\n• IOB — активный инсулин (ВКЛ при запуске)\n• COB — активные углеводы (запомнено последнее состояние)</string>
     <!-- Treatments -->
     <string name="no_records_available">Нет доступных записей</string>
@@ -270,7 +270,7 @@
     <string name="history_now">Сейчас</string>
     <string name="a11y_history_previous_window">Предыдущий интервал</string>
     <string name="a11y_history_next_window">Следующий интервал</string>
-    <string name="additional_ecarbs">Добавить eCarbs</string>
+    <string name="additional_ecarbs">Добавить длительные углеводы</string>
     <string name="calculator_options">Настройки калькулятора</string>
     <string name="use_bg">Использовать ГК</string>
     <string name="use_cob">Использовать COB</string>

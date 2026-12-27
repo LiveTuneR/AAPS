@@ -64,4 +64,7 @@
     <string name="apex8_hours_short">%1$d ч</string>
     <string name="apex8_open_tools">Глюкоза, состояние и выбор вида обзора</string>
     <string name="apex8_close_tools">Скрыть параметры обзора</string>
+    <string name="apex_view_default">Стандартный</string>
+    <string name="apex_view_combined">Совмещённый</string>
+    <string name="apex_view_full">Расширенный</string>
 </resources>

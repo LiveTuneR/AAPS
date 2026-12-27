@@ -4,6 +4,10 @@ import android.content.Context
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import app.aaps.core.keys.BooleanNonKey
+import org.mockito.kotlin.verify
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performClick
@@ -161,6 +165,22 @@ class OverviewScreenVariantsTest {
         }
         compose.onNodeWithTag("apex-graph-tools").performScrollTo().performClick()
         compose.onNodeWithContentDescription(expandLabel).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w384dp-h832dp")
+    fun switchingStylesPreservesTheOriginalFlagAndTheNativeHeaderChoice() {
+        compose.setAapsContent(screen) {
+            ApexViewPicker(remember { mutableStateOf(false) }, remember { mutableStateOf(false) })
+        }
+        compose.onNodeWithTag("apex-view-0").assertIsSelected()
+        compose.onNodeWithTag("apex-view-1").performClick().assertIsSelected()
+        verify(screen.preferences).put(BooleanNonKey.OverviewApexNativeHeader, true)
+        verify(screen.preferences).put(BooleanNonKey.OverviewEnhanced, true)
+        compose.onNodeWithTag("apex-view-2").performClick().assertIsSelected()
+        verify(screen.preferences).put(BooleanNonKey.OverviewApexNativeHeader, false)
+        compose.onNodeWithTag("apex-view-0").performClick().assertIsSelected()
+        verify(screen.preferences).put(BooleanNonKey.OverviewEnhanced, false)
     }
 
     // ---------------------------------------------------------------- BG circle

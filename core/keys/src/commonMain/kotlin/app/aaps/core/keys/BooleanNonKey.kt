@@ -35,6 +35,7 @@ enum class BooleanNonKey(
     ExportCsvCloudEnabled("export_csv_cloud_enabled", false),
 
     OverviewEnhanced("overview_enhanced_apex7", false),
+    OverviewApexNativeHeader("overview_apex_native_header", false),
 
     AllowHardwarePump("allow_hardware_pump", false),
 

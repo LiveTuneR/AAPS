@@ -4,23 +4,28 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -85,8 +90,8 @@ internal actual fun ActivityPanel() {
 
     val view = snapshot.visibleAt(System.currentTimeMillis())
     val needsAccess = snapshot.access == ActivityAccess.PERMISSION_REQUIRED
-    val colors = MaterialTheme.colorScheme
-    val accent = if (colors.surface.luminance() < 0.4f) Color(0xff3ce47b) else Color(0xff046a36)
+    val colors = apexPalette()
+    val accent = if (view == null) colors.muted else colors.cyan
     val action = stringResource(if (needsAccess) R.string.apex_hc_access else R.string.apex_hc_check)
     fun refresh() {
         if (reading != null || owner.lifecycle.currentState != Lifecycle.State.RESUMED) return
@@ -108,57 +113,77 @@ internal actual fun ActivityPanel() {
         }
     }
 
-    Surface(shape = RoundedCornerShape(8.dp), color = colors.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(14.dp), color = colors.panel, contentColor = colors.text,
+        modifier = Modifier.fillMaxWidth()) {
         Column {
-            Row(
-                Modifier.fillMaxWidth()
-                    .clickable(enabled = reading == null, role = Role.Button) {
-                        if (view == null) refresh() else expanded = !expanded
-                    }
-                    .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Default.DirectionsWalk, null, Modifier.size(21.dp), tint = accent)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    val heading = if (view == null) stringResource(R.string.apex_hc_title)
-                        else stringResource(R.string.apex_hc_last, workoutLabel(view.workoutType))
-                    Text(heading, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
-                    val summary = when {
-                        reading != null -> stringResource(R.string.apex_hc_loading)
-                        view != null -> {
-                            val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(view.endMs))
-                            val duration = apexElapsed(view.endMs - view.startMs)
-                            stringResource(R.string.apex_hc_duration, duration, time)
+            Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                val detailAction = stringResource(if (expanded) R.string.apex_hc_hide else R.string.apex_hc_show)
+                Row(
+                    Modifier.weight(1f)
+                        .clickable(enabled = reading == null, role = Role.Button,
+                            onClickLabel = if (view == null) action else detailAction) {
+                            if (view == null) refresh() else expanded = !expanded
                         }
-                        else -> stringResource(when (snapshot.access) {
-                            ActivityAccess.PERMISSION_REQUIRED -> R.string.apex_hc_denied
-                            ActivityAccess.UNAVAILABLE -> R.string.apex_hc_unavailable
-                            ActivityAccess.NO_DATA -> R.string.apex_hc_none
-                            ActivityAccess.ERROR -> R.string.apex_hc_error
-                            ActivityAccess.READY -> R.string.apex_hc_ready
-                            else -> R.string.apex_hc_expired
-                        })
+                        .heightIn(min = 50.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(30.dp).background(accent.copy(alpha = 0.11f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.DirectionsWalk, null, Modifier.size(20.dp), tint = accent)
                     }
-                    Text(summary, fontSize = 11.sp, lineHeight = 14.sp, color = colors.onSurfaceVariant)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        val heading = if (view == null) stringResource(R.string.apex_hc_title)
+                            else stringResource(R.string.apex_hc_last, workoutLabel(view.workoutType))
+                        Text(heading, fontSize = 13.sp, lineHeight = 17.sp, letterSpacing = 0.sp,
+                            fontWeight = FontWeight.SemiBold, color = colors.text)
+                        val summary = when {
+                            reading != null -> stringResource(R.string.apex_hc_loading)
+                            view != null -> {
+                                val time = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(view.endMs))
+                                val duration = apexElapsed(view.endMs - view.startMs)
+                                stringResource(R.string.apex_hc_duration, duration, time)
+                            }
+                            else -> stringResource(when (snapshot.access) {
+                                ActivityAccess.PERMISSION_REQUIRED -> R.string.apex_hc_denied
+                                ActivityAccess.UNAVAILABLE -> R.string.apex_hc_unavailable
+                                ActivityAccess.NO_DATA -> R.string.apex_hc_none
+                                ActivityAccess.ERROR -> R.string.apex_hc_error
+                                ActivityAccess.READY -> R.string.apex_hc_ready
+                                else -> R.string.apex_hc_expired
+                            })
+                        }
+                        Text(summary, fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp, color = colors.muted)
+                    }
+                    if (view != null) {
+                        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null, modifier = Modifier.size(18.dp), tint = colors.muted)
+                    }
                 }
-                if (view != null) {
-                    val checkedAt = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(view.readMs))
-                    Text(stringResource(R.string.apex_hc_checked, checkedAt), fontSize = 10.sp, lineHeight = 13.sp,
-                        modifier = Modifier.widthIn(max = 78.dp), color = colors.onSurfaceVariant)
-                } else if (reading == null) {
-                    Text(action, fontSize = 11.sp, lineHeight = 14.sp, color = colors.primary)
+                IconButton(
+                    onClick = ::refresh, enabled = reading == null,
+                    modifier = Modifier.size(48.dp).semantics {
+                        contentDescription = action
+                    }
+                ) {
+                    Box(Modifier.size(34.dp).background(colors.cyan.copy(alpha = 0.13f), CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        if (reading != null) CircularProgressIndicator(Modifier.size(18.dp), color = colors.cyan, strokeWidth = 2.dp)
+                        else Icon(if (needsAccess) Icons.Default.LockOpen else Icons.Default.Refresh,
+                            null, Modifier.size(20.dp), tint = colors.cyan)
+                    }
                 }
-                Icon(if (expanded && view != null) Icons.Default.ExpandLess else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    null, Modifier.size(16.dp))
             }
             if (expanded && view != null) {
-                Column(Modifier.fillMaxWidth().padding(start = 39.dp, end = 12.dp, bottom = 4.dp)) {
+                Column(Modifier.fillMaxWidth().padding(start = 49.dp, end = 12.dp, bottom = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     val details = mutableListOf(if (view.samsungHealth) "Samsung Health" else "Health Connect")
                     view.steps?.let { details.add(stringResource(R.string.apex_hc_steps, it)) }
                     view.averageBpm?.let { details.add(stringResource(R.string.apex_hc_pulse, it.roundToInt())) }
-                    Text(details.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = ::refresh) { Text(action) }
+                    Text(details.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = colors.text)
+                    val checkedAt = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(view.readMs))
+                    Text(stringResource(R.string.apex_hc_checked, checkedAt), style = MaterialTheme.typography.bodySmall,
+                        color = colors.muted)
                 }
             }
         }

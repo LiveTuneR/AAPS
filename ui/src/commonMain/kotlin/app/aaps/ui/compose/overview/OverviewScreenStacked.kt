@@ -1,5 +1,6 @@
 package app.aaps.ui.compose.overview
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -102,7 +103,8 @@ fun OverviewScreenStacked(
     detailedOverview: @Composable () -> Unit = {},
     detailedOverviewEnabled: Boolean = false,
     overviewSources: OverviewSources = OverviewSources(),
-    pumpActivity: String? = null
+    pumpActivity: String? = null,
+    nativeHeader: Boolean = false
 ) {
     val config = LocalConfig.current
     val bgInfoState by graphViewModel.bgInfoState.collectAsStateWithLifecycle()
@@ -112,7 +114,8 @@ fun OverviewScreenStacked(
     val statusState by statusViewModel.uiState.collectAsStateWithLifecycle()
 
     val apex = detailedOverviewEnabled && !config.AAPSCLIENT
-    var showTools by rememberSaveable(apex) { mutableStateOf(false) }
+    val compact = apex && !nativeHeader
+    var showTools by rememberSaveable(apex, nativeHeader) { mutableStateOf(false) }
     val clientRole = LocalClientRole.current
     val canChangeTarget = commandsAllowed && tempTargetText.isNotEmpty() && clientRole.allows(ElementType.TEMP_TARGET_MANAGEMENT.role)
     val canChangeMode = commandsAllowed && clientRole.allows(ElementType.RUNNING_MODE.role)
@@ -146,6 +149,7 @@ fun OverviewScreenStacked(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .then(if (apex) Modifier.background(apexPalette().backdrop) else Modifier)
                 .then(if (pinned) Modifier else Modifier.verticalScroll(scrollState))
         ) {
             // The version above the content, in its own line, so it is not drawn over BG. While the top bar
@@ -170,8 +174,8 @@ fun OverviewScreenStacked(
                 formatDuration = formatDuration
             )
             eatReminderBanner()
-            if (apex) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp).testTag("apex-portrait"),
+            if (compact) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("apex-portrait"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     ApexHeader(graphViewModel, chipsViewModel, tempTargetText, tempTargetState, overviewSources.info,
                         targetAction, onIobChipClick, null, calcProgress)
@@ -190,9 +194,6 @@ fun OverviewScreenStacked(
                             TbrChip(tbrState, onTbrChipClick, text = tbrText, progress = tbrProgress)
                         }
                     }
-                    ActivityPanel()
-                    ApexDeviceRow(statusViewModel, graphViewModel, overviewSources, runningModeText, profileName, tbrText, pumpActivity,
-                        onProfile = { onNavigate(NavigationRequest.Element(ElementType.PROFILE_MANAGEMENT)) }, onMode = modeAction)
                 }
             } else {
                 // Right under the version line and at the top of the row: BG is the first thing on the screen. The
@@ -246,6 +247,14 @@ fun OverviewScreenStacked(
                 }
 
             }
+            if (apex) {
+                Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 7.dp).testTag("apex-devices"),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    ActivityPanel()
+                    ApexDeviceRow(statusViewModel, graphViewModel, overviewSources, runningModeText, profileName, tbrText, pumpActivity,
+                        onProfile = { onNavigate(NavigationRequest.Element(ElementType.PROFILE_MANAGEMENT)) }, onMode = modeAction)
+                }
+            }
             // On a client, the client status card comes before the status lights
             if (config.AAPSCLIENT) {
                 val nsClientStatus by graphViewModel.nsClientStatusFlow.collectAsStateWithLifecycle()
@@ -260,7 +269,7 @@ fun OverviewScreenStacked(
                 )
             }
 
-            if (apex && showTools) {
+            if (compact && showTools) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     if (runningModeText.isNotBlank()) RunningModeChip(

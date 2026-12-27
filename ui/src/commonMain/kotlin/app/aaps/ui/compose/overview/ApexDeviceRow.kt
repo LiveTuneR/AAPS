@@ -2,10 +2,13 @@ package app.aaps.ui.compose.overview
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CloudQueue
@@ -18,12 +21,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalDensity
@@ -31,8 +34,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aaps.core.ui.CoreUiStrings
@@ -86,6 +94,17 @@ private data class MiniStatus(
     val details: List<Pair<String, String?>>, val open: (() -> Unit)? = null
 )
 
+// Keep the localized value intact for accessibility. Units use a quieter typographic weight.
+private fun deviceValue(value: String) = buildAnnotatedString {
+    append(value)
+    if (value.any { it.isDigit() }) {
+        val unit = SpanStyle(fontSize = 0.79.em, fontWeight = FontWeight.Medium)
+        value.forEachIndexed { index, c ->
+            if (c.isLetter() || c == '%') addStyle(unit, index, index + 1)
+        }
+    }
+}
+
 private fun StatusItem?.isCritical() =
     this?.ageStatus == StatusLevel.CRITICAL || this?.levelStatus == StatusLevel.CRITICAL
 
@@ -128,11 +147,11 @@ internal fun ApexDeviceRow(
     fun dateLabel(t: Long?) = t?.takeIf { it in 1..now }?.let { date.dateAndTimeString(it) }
     val info = sources.info
     val scheme = MaterialTheme.colorScheme
-    val dark = scheme.surface.luminance() < 0.4f
-    val cyan = if (dark) Color(0xff6ed6e7) else Color(0xff006773)
-    val violet = if (dark) Color(0xffbe9de8) else Color(0xff70419e)
-    val green = if (dark) Color(0xff3ce47b) else Color(0xff046a36)
-    val amber = if (dark) Color(0xffffbd72) else Color(0xff834800)
+    val colors = apexPalette()
+    val cyan = colors.cyan
+    val violet = colors.violet
+    val green = colors.green
+    val amber = colors.amber
     val unknown = stringResource(UiStrings.apex_device_unknown)
     val shortUnknown = stringResource(CoreUiStrings.value_unavailable_short)
     val link = stringResource(when (info.pumpConnected) {
@@ -195,7 +214,7 @@ internal fun ApexDeviceRow(
         "OFF" -> stringResource(UiStrings.apex_device_off) to scheme.error
         "WAIT" -> stringResource(UiStrings.apex_device_wait) to amber
         "BLOCKED" -> stringResource(UiStrings.apex_device_blocked) to scheme.error
-        else -> shortUnknown to scheme.onSurfaceVariant
+        else -> shortUnknown to colors.muted
     }
     val mini = listOf(
         MiniStatus(stringResource(UiStrings.apex_device_smb), smb.first, Icons.Default.Bolt, smb.second, listOf(
@@ -225,8 +244,8 @@ internal fun ApexDeviceRow(
     val scale = LocalDensity.current.fontScale
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth.value / scale
-        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            val perRow = if (width < 255) 1 else 3
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val perRow = if (width < 286) 1 else 3
             devices.chunked(perRow).forEachIndexed { row, entries ->
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     entries.forEachIndexed { col, item ->
@@ -242,45 +261,86 @@ internal fun ApexDeviceRow(
                             modifier = Modifier.weight(1f).fillMaxHeight().testTag("apex-device-$index")
                                 .semantics { stateDescription = stateText }
                                 .clickable(onClickLabel = showDetails, role = Role.Button) { toggle(index) },
-                            color = if (active) scheme.surfaceContainerHigh else scheme.surfaceContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, accent.copy(alpha = if (active || item.warnings.isNotEmpty()) 0.88f else 0.34f))
+                            color = if (active) colors.raised else colors.panel,
+                            shape = RoundedCornerShape(14.dp),
+                            shadowElevation = if (active) 2.dp else 1.dp,
+                            border = if (active) BorderStroke(1.dp, accent.copy(alpha = 0.75f)) else null
                         ) {
-                            Column(Modifier.heightIn(min = 70.dp).padding(horizontal = 6.dp, vertical = 6.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    DeviceGlyph(index, item.color)
-                                    Text(item.title, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold)
-                                    if (item.warnings.isNotEmpty()) {
-                                        Icon(Icons.Default.Warning, item.warnings.joinToString(". "), Modifier.size(13.dp), tint = accent)
+                            val tint = accent.copy(alpha = when {
+                                item.critical -> 0.18f
+                                colors.dark -> 0.12f
+                                else -> 0.08f
+                            })
+                            Column(
+                                Modifier.background(Brush.linearGradient(listOf(tint, Color.Transparent)))
+                                    .heightIn(min = 64.dp).padding(horizontal = if (width < 340) 7.dp else 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.size(25.dp).background(accent.copy(alpha = 0.12f), RoundedCornerShape(8.dp)),
+                                        contentAlignment = Alignment.Center) {
+                                        DeviceGlyph(index, accent)
                                     }
+                                    Text(item.title, Modifier.weight(1f), fontSize = 12.sp, lineHeight = 15.sp,
+                                        color = colors.text, letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
+                                    if (item.warnings.isNotEmpty()) Icon(
+                                        Icons.Default.Warning, item.warnings.joinToString(". "), Modifier.size(14.dp), tint = accent
+                                    )
                                 }
-                                Text(item.value, color = if (item.warnings.isEmpty()) scheme.onSurface else accent,
-                                    fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Bold)
-                                item.subtitle?.let { Text(it, color = scheme.onSurfaceVariant, fontSize = 11.sp, lineHeight = 14.sp) }
+                                val missing = item.value == unknown || item.value == shortUnknown
+                                Text(
+                                    deviceValue(item.value), color = when {
+                                        item.warnings.isNotEmpty() -> accent
+                                        missing -> colors.muted
+                                        else -> colors.text
+                                    },
+                                    fontSize = if (missing) 13.sp else if (width < 345) 15.sp else 16.sp,
+                                    lineHeight = 20.sp, letterSpacing = 0.sp,
+                                    fontWeight = if (missing) FontWeight.Medium else FontWeight.SemiBold,
+                                    style = TextStyle(fontFeatureSettings = "tnum")
+                                )
+                                item.subtitle?.takeIf { it.isNotBlank() && it != shortUnknown }?.let {
+                                    Text(it, color = if (item.warnings.isEmpty()) colors.muted else accent,
+                                        fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            val cols = if (width < 320) 2 else 4
+            val cols = when {
+                width >= 304 -> 4
+                width >= 156 -> 2
+                else -> 1
+            }
             mini.chunked(cols).forEachIndexed { row, entries ->
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().background(colors.panel, RoundedCornerShape(13.dp)).height(IntrinsicSize.Min),
+                    verticalAlignment = Alignment.CenterVertically) {
                     entries.forEachIndexed { col, item ->
                         val index = 3 + row * cols + col
-                        Row(
-                            Modifier.weight(if (index == 6) 1.24f else 1f).fillMaxHeight().heightIn(min = 48.dp)
+                        val tint = if (item.value == shortUnknown) colors.muted else item.color
+                        if (col > 0) Box(Modifier.width(1.dp).height(25.dp).background(colors.outline.copy(alpha = 0.48f)))
+                        Column(
+                            Modifier.weight(1f).fillMaxHeight().heightIn(min = 50.dp)
                                 .testTag("apex-mini-$index")
+                                .background(if (selected == index) colors.raised else Color.Transparent, RoundedCornerShape(12.dp))
                                 .combinedClickable(role = Role.Button, onLongClickLabel = showDetails,
                                     onLongClick = { toggle(index) },
-                                    onClick = { item.open?.invoke() ?: toggle(index) }),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally)
+                                    onClick = { item.open?.invoke() ?: toggle(index) })
+                                .padding(horizontal = 3.dp, vertical = 5.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Icon(item.icon, null, Modifier.size(13.dp), tint = item.color)
-                            Text(item.title + " " + item.value, color = item.color, fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp, lineHeight = 14.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Icon(item.icon, null, Modifier.size(14.dp), tint = tint)
+                                Text(item.title, color = colors.muted, fontSize = 12.sp, lineHeight = 15.sp,
+                                    letterSpacing = 0.sp, fontWeight = FontWeight.Medium)
+                            }
+                            BasicText(item.value, Modifier.fillMaxWidth(), maxLines = 1,
+                                style = TextStyle(color = tint, textAlign = TextAlign.Center,
+                                    fontFeatureSettings = "tnum", fontWeight = FontWeight.SemiBold),
+                                autoSize = TextAutoSize.StepBased(11.sp, 14.sp, 0.5.sp))
                         }
                     }
                 }
@@ -291,7 +351,7 @@ internal fun ApexDeviceRow(
                 val details = device?.details ?: mini[selected - 3].details
                 val warnings = device?.warnings ?: if (selected == 5) pumpWarnings else emptyList()
                 Surface(Modifier.fillMaxWidth().testTag("apex-device-detail-$selected"), shape = MaterialTheme.shapes.medium,
-                    color = scheme.surfaceContainerHigh) {
+                    color = colors.raised, contentColor = colors.text) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(device?.title ?: mini[selected - 3].title, style = MaterialTheme.typography.titleSmall)
                         warnings.distinct().forEach {
@@ -304,11 +364,11 @@ internal fun ApexDeviceRow(
                         }
                         if (selected == 0 || selected == 5) {
                             Text(stringResource(UiStrings.apex_device_link_detail),
-                                style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                style = MaterialTheme.typography.bodySmall, color = colors.muted)
                             PumpDiagnosticSummary(sources.info)
                         }
                         if (selected == 3) Text(stringResource(UiStrings.apex_device_smb_detail),
-                            style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                            style = MaterialTheme.typography.bodySmall, color = colors.muted)
                     }
                 }
             }

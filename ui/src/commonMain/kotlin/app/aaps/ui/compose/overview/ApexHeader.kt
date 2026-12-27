@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -74,10 +76,10 @@ internal fun ApexHeader(
     val iob by chips.iobUiState.collectAsStateWithLifecycle()
     val cob by chips.cobUiState.collectAsStateWithLifecycle()
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val green = if (dark) Color(0xFF32E96C) else Color(0xFF006E36)
-    val cyan = if (dark) Color(0xFF6DD9ED) else Color(0xFF00687A)
-    val amber = if (dark) Color(0xFFFFBB68) else Color(0xFF8C4B00)
+    val colors = apexPalette()
+    val green = colors.green
+    val cyan = colors.cyan
+    val amber = colors.amber
     val insulinUnit = stringResource(CoreUiStrings.insulin_unit_shortname)
     val units = LocalProfileUtil.current.units.displayLabel
     val unknown = stringResource(CoreUiStrings.value_unavailable_short)
@@ -105,11 +107,15 @@ internal fun ApexHeader(
         ) { selected = "smb" }
     )
 
-    BoxWithConstraints(Modifier.fillMaxWidth().testTag("apex-header")) {
+    val frame = RoundedCornerShape(20.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("apex-header").clip(frame)
+        .background(Brush.linearGradient(listOf(colors.raised, colors.panel, colors.panel)))
+        .border(0.7.dp, colors.outline.copy(alpha = 0.62f), frame)
+        .padding(horizontal = 8.dp, vertical = 9.dp)) {
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         // Reflow instead of shrinking the numbers or clipping the extra line on a large font.
-        val wide = maxWidth >= 326.dp * scale
-        val diameter = if (wide) (maxWidth * 0.357f).coerceAtMost(156.dp * scale) else (133.dp * scale).coerceAtMost(maxWidth)
+        val wide = maxWidth >= 316.dp * scale
+        val diameter = if (wide) (maxWidth * 0.366f).coerceAtMost(156.dp * scale) else (133.dp * scale).coerceAtMost(maxWidth)
         val circle: @Composable () -> Unit = {
             HeaderGlucose(bg, diameter, calcProgress) { selected = "glucose" }
         }
@@ -208,35 +214,42 @@ private data class HeaderTile(
 
 @Composable
 private fun HeaderTiles(entries: List<HeaderTile>, columns: Int, unknown: String, modifier: Modifier) {
-    val shape = RoundedCornerShape(6.dp)
-    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val shape = RoundedCornerShape(11.dp)
+    val colors = apexPalette()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
         entries.chunked(columns).forEach { pair ->
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 pair.forEach { tile ->
-                    Row(
-                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 44.dp)
-                            .testTag("apex-header-" + tile.key).clip(shape)
-                            .background(tile.tint.copy(alpha = 0.08f)).border(0.7.dp, tile.tint.copy(alpha = 0.4f), shape)
+                    val fill = remember(tile.tint, colors) {
+                        Brush.linearGradient(listOf(
+                            lerp(colors.panel, tile.tint, if (colors.dark) 0.115f else 0.09f),
+                            lerp(colors.panel, tile.tint, if (colors.dark) 0.046f else 0.035f)
+                        ))
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().heightIn(min = 46.dp)
+                            .testTag("apex-header-" + tile.key).clip(shape).background(fill)
+                            .border(0.6.dp, tile.tint.copy(alpha = 0.20f), shape)
                             .then(if (tile.action == null) Modifier.semantics(mergeDescendants = true) {} else Modifier.clickable(role = Role.Button, onClick = tile.action))
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(tile.icon, null, Modifier.size(16.dp), tint = tile.tint)
-                        Column(Modifier.weight(1f)) {
-                            Text(tile.title, color = secondary, fontSize = 10.sp, lineHeight = 12.sp, letterSpacing = 0.2.sp)
-                            Text(
-                                buildAnnotatedString {
-                                    append(tile.text?.takeIf { it.isNotBlank() } ?: unknown)
-                                    tile.suffix?.let {
-                                        withStyle(SpanStyle(fontSize = 9.sp, fontWeight = FontWeight.Normal, color = secondary)) { append(" " + it) }
-                                    }
-                                },
-                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp, lineHeight = 15.sp, letterSpacing = 0.sp,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            tile.note?.let { Text(it, color = secondary, fontSize = 9.sp, lineHeight = 11.sp, letterSpacing = 0.sp) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(tile.icon, null, Modifier.size(14.dp), tint = tile.tint)
+                            Text(tile.title, color = tile.tint, style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold, letterSpacing = 0.15.sp)
                         }
+                        Text(
+                            buildAnnotatedString {
+                                append(tile.text?.takeIf { it.isNotBlank() } ?: unknown)
+                                tile.suffix?.let {
+                                    withStyle(SpanStyle(fontSize = 10.sp, fontWeight = FontWeight.Normal, color = colors.muted)) { append(" " + it) }
+                                }
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 18.sp, letterSpacing = (-0.15).sp, color = colors.text
+                        )
+                        tile.note?.let { Text(it, color = colors.muted, style = MaterialTheme.typography.labelSmall, lineHeight = 12.sp, letterSpacing = 0.sp) }
                     }
                 }
             }
@@ -262,6 +275,9 @@ private fun HeaderGlucose(state: BgInfoUiState, diameter: Dp, progress: Int, onC
         reading.bgRange == BgRange.LOW -> AapsTheme.generalColors.bgLow
         else -> AapsTheme.generalColors.bgInRange
     }
+    val palette = apexPalette()
+    // Preserve the selected clinical hue and improve legibility against the light surface.
+    val ink = if (!palette.dark && color.luminance() > 0.18f) lerp(color, Color.Black, 0.54f) else color
     val age = if (invalid) stringResource(UiStrings.apex8_header_check_time) else state.timeAgoText
     val spoken = if (reading == null) stringResource(UiStrings.apex8_no_glucose)
     else bgSpokenDescription(reading.bgText + " " + units, reading.bgRange, reading.trendDescription, reading.deltaText, age, stale)
@@ -271,8 +287,13 @@ private fun HeaderGlucose(state: BgInfoUiState, diameter: Dp, progress: Int, onC
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val stroke = 5.5.dp.toPx()
-            drawCircle(color.copy(alpha = 0.53f), radius = (size.minDimension - stroke) / 2f, style = Stroke(stroke))
+            val stroke = 3.dp.toPx()
+            val radius = size.minDimension / 2f - stroke
+            val rim = ink.copy(alpha = if (stale) 0.30f else 0.72f)
+            drawCircle(Brush.radialGradient(listOf(palette.panel, ink.copy(alpha = 0.07f)), radius = radius), radius = radius)
+            drawCircle(ink.copy(alpha = 0.08f), radius = radius - stroke, style = Stroke(stroke * 3f))
+            drawCircle(Brush.linearGradient(listOf(rim, rim.copy(alpha = 0.24f), rim)), radius = radius, style = Stroke(stroke))
+            drawCircle(rim.copy(alpha = 0.15f), radius = radius - 5.dp.toPx(), style = Stroke(0.7.dp.toPx()))
         }
         if (progress in 1..99) {
             Canvas(Modifier.fillMaxSize().padding(8.dp)) {
@@ -285,19 +306,20 @@ private fun HeaderGlucose(state: BgInfoUiState, diameter: Dp, progress: Int, onC
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 BasicText(
                     reading.bgText, Modifier.fillMaxWidth(0.73f), maxLines = 1,
-                    style = TextStyle(color = color, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    style = TextStyle(color = ink, fontWeight = FontWeight.Bold, letterSpacing = (-1).sp, fontFeatureSettings = "tnum", textAlign = TextAlign.Center,
                         textDecoration = if (stale) TextDecoration.LineThrough else null),
-                    autoSize = TextAutoSize.StepBased(20.sp, 38.sp, 1.sp)
+                    autoSize = TextAutoSize.StepBased(20.sp, 40.sp, 1.sp)
                 )
-                Text(units, fontSize = 12.sp, lineHeight = 15.sp, letterSpacing = 0.sp)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(units, color = palette.muted, style = MaterialTheme.typography.labelMedium, lineHeight = 14.sp, letterSpacing = 0.sp)
+                Row(Modifier.padding(vertical = 2.dp).background(ink.copy(alpha = 0.10f), RoundedCornerShape(12.dp)).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     reading.trendArrow?.let { Icon(it.directionToIcon(), null, Modifier.size(18.dp)) }
-                    Text(reading.deltaText ?: "—", style = TextStyle(textDirection = TextDirection.Ltr, fontSize = 15.sp, lineHeight = 20.sp))
+                    Text(reading.deltaText ?: "—", color = palette.text, style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr))
                 }
                 BasicText(
                     age, Modifier.fillMaxWidth(0.64f), maxLines = 1,
-                    style = TextStyle(color = if (stale) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.Center),
-                    autoSize = TextAutoSize.StepBased(8.sp, 10.5.sp, 0.5.sp)
+                    style = TextStyle(color = if (stale) MaterialTheme.colorScheme.error else palette.muted, textAlign = TextAlign.Center),
+                    autoSize = TextAutoSize.StepBased(9.sp, 11.sp, 0.5.sp)
                 )
             }
         }

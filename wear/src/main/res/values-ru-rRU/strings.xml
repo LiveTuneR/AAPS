@@ -80,7 +80,7 @@
     <string name="menu_treatment_short">Терап</string>
     <string name="menu_bolus">Болюс</string>
     <string name="menu_carb">Углеводы</string>
-    <string name="menu_ecarb">растянутые углеводы eCarbs </string>
+    <string name="menu_ecarb">e.Углеводы</string>
     <string name="menu_settings">Настройки</string>
     <string name="menu_status">Состояние</string>
     <string name="menu_bg_graph">График ГК</string>
@@ -112,7 +112,7 @@
     <string name="action_carbs">Углеводы</string>
     <string name="action_carbs_gram">Углеводы [g]</string>
     <string name="carbs_removal_cob_limit" comment="Shown under the carbs input when removing carbs (a negative value). %1$d = grams of carbs currently on board, the maximum removable. Example: Max removal: 30 g (COB)">Макс. удаление: %1$d г (COB)</string>
-    <string name="action_ecarbs">Растянутые углеводы eCarbs </string>
+    <string name="action_ecarbs">Длительные углеводы</string>
     <string name="action_percentage">Процент\n[%]</string>
     <string name="action_start_minutes">Начало\n[minutes]</string>
     <string name="action_duration_hours">Продолжительность\n[час]</string>
