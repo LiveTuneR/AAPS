@@ -2,6 +2,10 @@ package app.aaps.wear.interaction
 
 import android.Manifest
 import android.content.ComponentName
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -16,6 +20,8 @@ import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUp
 import app.aaps.core.interfaces.di.injectMetroMembers
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
+import app.aaps.core.interfaces.rx.bus.RxBus
+import app.aaps.wear.events.EventWearPreferenceChange
 import app.aaps.wear.R
 import app.aaps.wear.complications.BgGraphComplication
 import app.aaps.wear.data.ComplicationDataRepository
@@ -27,13 +33,14 @@ import kotlinx.coroutines.runBlocking
 class WatchfaceConfigurationActivity : WearPreferenceActivity(), SharedPreferences.OnSharedPreferenceChangeListener, CustomWatchfaceSettingsHost {
 
     @Inject lateinit var aapsLogger: AAPSLogger
+    @Inject lateinit var rxBus: RxBus
     @Inject lateinit var complicationDataRepository: ComplicationDataRepository
 
     // See the same override in ConfigurationActivity for why this blocks.
     override fun storedWatchfaceConfiguration(): String? = runBlocking { complicationDataRepository.getCustomWatchface()?.json }
 
     @Suppress("PrivatePropertyName")
-    private val PHYSICAL_ACTIVITY = 1
+    private val PHYSICAL_ACTIVITY = 2
 
     private var preferenceFile: Int = 0
 
@@ -114,6 +121,18 @@ class WatchfaceConfigurationActivity : WearPreferenceActivity(), SharedPreferenc
         }
     }
 
+    override fun onDestroy() {
+        PreferenceManager.getDefaultSharedPreferences(this).unregisterOnSharedPreferenceChangeListener(this)
+        super.onDestroy()
+    }
+
+    // Permission may be granted after the service saw the original toggle. The service
+    // re-reads the setting and will never enable collection on an unchecked preference.
+    private fun refreshSampling() {
+        rxBus.send(EventWearPreferenceChange(this, R.string.key_heart_rate_sampling))
+        rxBus.send(EventWearPreferenceChange(this, R.string.key_steps_sampling))
+    }
+
     private fun requestBodySensorPermission() {
         val permission = Manifest.permission.BODY_SENSORS
         if (ActivityCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
@@ -126,12 +145,9 @@ class WatchfaceConfigurationActivity : WearPreferenceActivity(), SharedPreferenc
         permissions: Array<String>,
         grantResults: IntArray
     ) {
-        if (requestCode == BODY_SENSOR_PERMISSION_REQUEST_CODE) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-                aapsLogger.info(LTag.WEAR, "Sensor permission for heart rate granted")
-            } else {
-                aapsLogger.warn(LTag.WEAR, "Sensor permission for heart rate denied")
-            }
+        if (requestCode == BODY_SENSOR_PERMISSION_REQUEST_CODE || requestCode == PHYSICAL_ACTIVITY) {
+            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) refreshSampling()
+            else aapsLogger.warn(LTag.WEAR, "Watch sensor permission denied")
         } else {
             super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         }
@@ -147,8 +163,34 @@ class WatchfaceConfigurationActivity : WearPreferenceActivity(), SharedPreferenc
             val resXmlId = arguments?.getInt(ARG_XML_RES_ID) ?: 0
             if (resXmlId != 0) {
                 setPreferencesFromResource(resXmlId, rootKey)
+                findPreference<androidx.preference.Preference>("apex9_background_heart_rate")?.apply {
+                    isVisible = Build.VERSION.SDK_INT >= 33
+                    setOnPreferenceClickListener {
+                        val page = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", requireContext().packageName, null))
+                        try {
+                            startActivity(page)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            android.widget.Toast.makeText(requireContext(), R.string.apex9_hr_settings_missing,
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                        true
+                    }
+                }
                 // Apply multiline layout to all preferences to prevent text truncation
                 applyMultilineLayoutToAllPreferences(preferenceScreen)
+            }
+        }
+
+        override fun onResume() {
+            super.onResume()
+            val row = findPreference<androidx.preference.Preference>("apex9_background_heart_rate") ?: return
+            (activity as? WatchfaceConfigurationActivity)?.refreshSampling()
+            if (Build.VERSION.SDK_INT >= 33) {
+                val context = requireContext()
+                val granted = listOf(Manifest.permission.BODY_SENSORS, Manifest.permission.BODY_SENSORS_BACKGROUND)
+                    .all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
+                row.setSummary(if (granted) R.string.apex9_hr_always else R.string.apex9_hr_foreground)
             }
         }
 

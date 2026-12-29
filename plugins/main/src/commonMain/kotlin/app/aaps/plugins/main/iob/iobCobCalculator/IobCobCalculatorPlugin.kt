@@ -254,6 +254,18 @@ class IobCobCalculatorPlugin(
         )
     }
 
+    override suspend fun withIdleForDatabaseReset(reset: suspend () -> Unit): Boolean =
+        calculationWorkflow.withIdleForDatabaseReset(10.seconds, reset)
+
+    override fun forgetClearedDatabase() {
+        dataLock.withLock {
+            // reset() deliberately retains a COB fallback during a routine recalculation.
+            // Once the database is gone even a recent fallback and its grid are invalid.
+            ads = AutosensDataStoreObject()
+            iobTable = LongSparseArray()
+        }
+    }
+
     override fun clearCache() {
         dataLock.withLock {
             aapsLogger.debug(LTag.AUTOSENS, "Clearing cached data.")
@@ -383,7 +395,12 @@ class IobCobCalculatorPlugin(
         return retVal
     }
 
-    override suspend fun getLastAutosensDataWithWaitForCalculationFinish(reason: String): AutosensData? {
+    override suspend fun getLastAutosensDataWithWaitForCalculationFinish(reason: String): AutosensData? =
+        latestCalculationRow(reason)?.takeUnless { it.autosensResult.invalidInput }
+
+    // A row with invalid sensitivity can still contain the current COB. Only the sensitivity
+    // consumers above treat it as missing. Never fall back to an older row for a ratio.
+    private suspend fun latestCalculationRow(reason: String): AutosensData? {
         calculationWorkflow.waitForCalculationFinish(CalculationWorkflow.MAIN_CALCULATION, reason)
         return ads.getLastAutosensData(reason, aapsLogger, dateUtil)
     }
@@ -422,8 +439,9 @@ class IobCobCalculatorPlugin(
                     if (it.timestamp > result.lastCarbTime) result.lastCarbTime = it.timestamp
                 }
             }
-        val autosensData = getLastAutosensDataWithWaitForCalculationFinish("getMealData()")
+        val autosensData = latestCalculationRow("getMealData()")
         if (autosensData != null) {
+            result.cobRowAt = autosensData.time
             result.mealCOB = autosensData.cob
             result.slopeFromMinDeviation = autosensData.slopeFromMinDeviation
             result.slopeFromMaxDeviation = autosensData.slopeFromMaxDeviation

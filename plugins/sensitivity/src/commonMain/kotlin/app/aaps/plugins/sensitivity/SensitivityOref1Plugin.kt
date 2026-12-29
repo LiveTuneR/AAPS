@@ -6,6 +6,8 @@ import app.aaps.core.data.plugin.PluginType
 import app.aaps.core.data.time.SystemTimeZone
 import app.aaps.core.interfaces.aps.AutosensDataStore
 import app.aaps.core.interfaces.aps.AutosensResult
+import app.aaps.core.interfaces.aps.OrefMedianReview
+import app.aaps.core.interfaces.aps.OrefWindowReview
 import app.aaps.core.interfaces.aps.Sensitivity.SensitivityType
 import app.aaps.core.interfaces.constraints.Constraint
 import app.aaps.core.interfaces.constraints.PluginConstraints
@@ -70,7 +72,8 @@ class SensitivityOref1Plugin(
             aapsLogger.error("No profile")
             return AutosensResult()
         }
-        if (ads.autosensDataTable.size() < 4) {
+        val table = ads.autosensDataTable
+        if (table.size() < 4) {
             aapsLogger.debug(LTag.AUTOSENS, "No autosens data available. lastDataTime=" + ads.lastDataTime(dateUtil))
             return AutosensResult()
         }
@@ -81,63 +84,41 @@ class SensitivityOref1Plugin(
             aapsLogger.debug(LTag.AUTOSENS, "No autosens data available. toTime: " + dateUtil.dateAndTimeString(toTime) + " lastDataTime: " + ads.lastDataTime(dateUtil))
             return AutosensResult()
         }
-        //[0] = 8 hour
-        //[1] = 24 hour
-        //deviationsHour has DeviationsArray
-        val deviationsHour = mutableListOf(ArrayList(), ArrayList<Double>())
-        val pastSensitivityArray = listOf(StringBuilder(), StringBuilder())
+        val deviationsHour = listOf(ArrayDeque<Double>(), ArrayDeque<Double>())
+        val pastSensitivity = StringBuilder()
         val sensResultArray = mutableListOf("", "")
         val ratioArray = mutableListOf(0.0, 0.0)
         val deviationCategory = listOf(96.0, 288.0)
         val ratioLimitArray = mutableListOf("", "")
         val hoursDetection = listOf(8.0, 24.0)
-        var index = 0
-        while (index < ads.autosensDataTable.size()) {
-            val autosensData = ads.autosensDataTable.valueAt(index)
-            if (autosensData.time < fromTime) {
-                index++
-                continue
+        // The workflow stores each row under its time. Never walk the history before the
+        // requested window or the unfinished tail. Both windows use the same event markers.
+        val start = firstIndexAtOrAfter(table, fromTime)
+        var index = start
+        var irregular = 0
+        val zone = SystemTimeZone.current()
+        while (index < table.size()) {
+            val row = table.valueAt(index)
+            if (row.time > toTime) break
+            if (index > start && row.time - table.keyAt(index - 1) != 300_000L) irregular++
+            val siteChange = siteChanges.isTherapyEventEvent5minBack(row.time)
+            val profileChange = profileSwitches.isPSEvent5minBack(row.time)
+            if (siteChange) pastSensitivity.append("(SITECHANGE)")
+            if (profileChange) pastSensitivity.append("(PROFILESWITCH)")
+            val deviation = if (row.bg < 80 && row.deviation > 0) 0.0 else row.deviation
+            for (window in deviationsHour.indices) {
+                val values = deviationsHour[window]
+                if (siteChange || profileChange) values.clear()
+                if (row.validDeviation && row.time > toTime - hoursDetection[window] * 60 * 60 * 1000L) values.add(deviation)
+                if (row.extraDeviation.isNotEmpty()) values.addAll(row.extraDeviation)
+                // Preserve upstream's single removal for the actual calculation. Compare the
+                // bounded tail separately, only when an ordinary and neutral sample overflow it.
+                if (values.size > deviationCategory[window]) values.removeFirst()
             }
-            if (autosensData.time > toTime) {
-                index++
-                continue
-            }
-            var hourSegment = 0
-            //hourSegment = 0 = 8 hour
-            //hourSegment = 1 = 24 hour
-            while (hourSegment < deviationsHour.size) {
-                val deviationsArray = deviationsHour[hourSegment]
-                val pastSensitivity = pastSensitivityArray[hourSegment]
-
-                // reset deviations after site change
-                if (siteChanges.isTherapyEventEvent5minBack(autosensData.time)) {
-                    deviationsArray.clear()
-                    pastSensitivity.append("(SITECHANGE)")
-                }
-
-                // reset deviations after profile switch
-                if (profileSwitches.isPSEvent5minBack(autosensData.time)) {
-                    deviationsArray.clear()
-                    pastSensitivity.append("(PROFILESWITCH)")
-                }
-                var deviation = autosensData.deviation
-
-                //set positive deviations to zero if bg < 80
-                if (autosensData.bg < 80 && deviation > 0) deviation = 0.0
-                if (autosensData.validDeviation) if (autosensData.time > toTime - hoursDetection[hourSegment] * 60 * 60 * 1000L) deviationsArray.add(deviation)
-                deviationsArray.addAll(autosensData.extraDeviation)
-                if (deviationsArray.size > deviationCategory[hourSegment]) {
-                    deviationsArray.removeAt(0)
-                }
-                pastSensitivity.append(autosensData.pastSensitivity)
-                val secondsFromMidnight = MidnightTime.secondsFromMidnight(autosensData.time, SystemTimeZone.current())
-                if (secondsFromMidnight % 3600 < 2.5 * 60 || secondsFromMidnight % 3600 > 57.5 * 60) {
-                    pastSensitivity.append("(").append((secondsFromMidnight / 3600.0).roundToInt()).append(")")
-                }
-
-                //Update the data back to the parent
-                deviationsHour[hourSegment] = deviationsArray
-                hourSegment++
+            pastSensitivity.append(row.pastSensitivity)
+            val seconds = MidnightTime.secondsFromMidnight(row.time, zone)
+            if (seconds % 3600 < 2.5 * 60 || seconds % 3600 > 57.5 * 60) {
+                pastSensitivity.append("(").append((seconds / 3600.0).roundToInt()).append(")")
             }
             index++
         }
@@ -154,38 +135,37 @@ class SensitivityOref1Plugin(
                     deviations.add(0.0)
                 }
             }
-            //Update the data back to the parent
-            deviationsHour[i] = deviations
         }
+        val reviews = arrayOfNulls<OrefMedianReview>(2)
         var hourUsed = 0
         val sens = current.sens
+        val maxDailyBasal = profile.getMaxDailyBasal()
         while (hourUsed < deviationsHour.size) {
-            val deviationsArray: ArrayList<Double> = deviationsHour[hourUsed]
-            val pastSensitivity = pastSensitivityArray[hourUsed]
+            val deviationsArray = deviationsHour[hourUsed]
             var sensResult = "(8 hours) "
             if (hourUsed == 1) sensResult = "(24 hours) "
             val ratioLimit = ""
             val deviations = deviationsArray.toDoubleArray()
-            aapsLogger.debug(LTag.AUTOSENS, "Records: $index   $pastSensitivity")
+            aapsLogger.debug(LTag.AUTOSENS) { "Records: $index   $pastSensitivity" }
             deviations.sort()
             // the median is used for both the sensitive and resistant thresholds (as in oref0 autosens)
             val median = Percentile.percentile(deviations, 0.50)
-            var basalOff = 0.0
-            when {
-                median < 0 -> { // sensitive
-                    basalOff = median * (60.0 / 5) / sens
-                    sensResult += "Excess insulin sensitivity detected"
-                }
-
-                median > 0 -> { // resistant
-                    basalOff = median * (60.0 / 5) / sens
-                    sensResult += "Excess insulin resistance detected"
-                }
-
-                else       -> sensResult += "Sensitivity normal"
+            val capacity = deviationCategory[hourUsed].toInt()
+            if (deviations.size > capacity && median.isFinite()) {
+                // Work from the time-ordered deque. Taking a tail of the sorted array would
+                // incorrectly discard the lowest values instead of the oldest observations.
+                val tail = DoubleArray(capacity) { deviationsArray[deviationsArray.size - capacity + it] }
+                tail.sort()
+                val bounded = Percentile.percentile(tail, 0.50)
+                if (bounded.isFinite()) reviews[hourUsed] = OrefMedianReview(deviations.size, capacity, median, bounded)
+            }
+            val ratio = checkedRatio(median, sens, maxDailyBasal) ?: return rejectInvalidInput()
+            sensResult += when {
+                median < 0 -> "Excess insulin sensitivity detected"
+                median > 0 -> "Excess insulin resistance detected"
+                else       -> "Sensitivity normal"
             }
             aapsLogger.debug(LTag.AUTOSENS, sensResult)
-            val ratio = 1 + basalOff / profile.getMaxDailyBasal()
 
             //Update the data back to the parent
             sensResultArray[hourUsed] = sensResult
@@ -200,14 +180,11 @@ class SensitivityOref1Plugin(
         if (ratioArray[0] < ratioArray[1]) {
             key = 0
         }
-        //String message = hoursDetection.get(key) + " of sensitivity used";
-        val output = fillResult(ratioArray[key], current.cob, pastSensitivityArray[key].toString(), ratioLimitArray[key], sensResultArray[key] + comparison, deviationsHour[key].size)
-        aapsLogger.debug(
-            LTag.AUTOSENS, "Sensitivity to: "
-                + dateUtil.dateAndTimeString(toTime) +
-                " ratio: " + output.ratio
-                + " mealCOB: " + current.cob
-        )
+        val output = fillResult(ratioArray[key], current.cob, pastSensitivity.toString(), ratioLimitArray[key], sensResultArray[key] + comparison, deviationsHour[key].size)
+        if (reviews[0] != null || reviews[1] != null) {
+            output.windowReview = OrefWindowReview(toTime, index - start, irregular, hoursDetection[key].toInt(), reviews[0], reviews[1])
+        }
+        aapsLogger.debug(LTag.AUTOSENS) { "Sensitivity to: ${dateUtil.dateAndTimeString(toTime)} ratio: ${output.ratio} mealCOB: ${current.cob}" }
         return output
     }
 

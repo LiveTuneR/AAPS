@@ -160,6 +160,10 @@ class SmsCommunicatorPlugin(
     @Volatile var lastRemoteBolusTime: Long = 0
     override var messages = ArrayList<Sms>()
 
+    // A successful reply can omit the optional status. Explicit PUMP and failures keep it.
+    private fun successStatusSuffix(): String =
+        if (preferences.get(BooleanKey.SmsShortSuccessReplies)) "" else "\n" + shortStatusBlocking()
+
     private fun shortStatusBlocking() = runBlocking { pumpStatusProvider.shortStatus(true) }
 
     /** Hides DI plumbing — every call site only supplies the per-request data. */
@@ -705,6 +709,7 @@ class SmsCommunicatorPlugin(
                     rh = rh,
                     smsCommunicator = this,
                     sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                    successStatusSuffix = ::successStatusSuffix,
                     shortStatusBlocking = ::shortStatusBlocking
                 )
             )
@@ -753,6 +758,7 @@ class SmsCommunicatorPlugin(
                         rh = rh,
                         smsCommunicator = this,
                         sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                        successStatusSuffix = ::successStatusSuffix,
                         shortStatusBlocking = ::shortStatusBlocking
                     )
                 )
@@ -773,6 +779,7 @@ class SmsCommunicatorPlugin(
                     rh = rh,
                     smsCommunicator = this,
                     sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                    successStatusSuffix = ::successStatusSuffix,
                     shortStatusBlocking = ::shortStatusBlocking
                 )
             )
@@ -804,6 +811,7 @@ class SmsCommunicatorPlugin(
                         rh = rh,
                         smsCommunicator = this,
                         sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                        successStatusSuffix = ::successStatusSuffix,
                         shortStatusBlocking = ::shortStatusBlocking
                     )
                 )
@@ -846,6 +854,7 @@ class SmsCommunicatorPlugin(
                     smsCommunicator = this,
                     bolusProgressData = bolusProgressData,
                     sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                    successStatusSuffix = ::successStatusSuffix,
                     shortStatusBlocking = ::shortStatusBlocking,
                     updateLastRemoteBolusTime = { lastRemoteBolusTime = it }
                 )
@@ -899,6 +908,7 @@ class SmsCommunicatorPlugin(
                     rh = rh,
                     smsCommunicator = this,
                     sendSMSToAllNumbers = ::sendSMSToAllNumbers,
+                    successStatusSuffix = ::successStatusSuffix,
                     shortStatusBlocking = ::shortStatusBlocking
                 )
             )
@@ -1084,6 +1094,7 @@ class SmsCommunicatorPlugin(
                     )
                 }
             ),
+            BooleanKey.SmsShortSuccessReplies,
             BooleanKey.SmsReportPumpUnreachable
 
         ),

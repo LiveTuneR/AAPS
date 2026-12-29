@@ -112,6 +112,21 @@ class BolusProgressData(
     }
 
     /**
+     * A driver with separate delivery and readback phases can finish without confirming the full amount.
+     * Only the matching display may be updated. A late frame must not undo the terminal report.
+     */
+    fun reportProgress(expectedGeneration: Long, percent: Int?, status: TextRef, delivered: PumpInsulin? = null, terminal: Boolean = false) {
+        _state.update { current ->
+            if (current == null || generation.load() != expectedGeneration || current.endedEarly || current.percent >= 100) current
+            else current.copy(
+                percent = percent?.takeIf { it in 0..99 || (it == 100 && terminal) } ?: current.percent,
+                status = status, wearStatus = status, delivered = delivered ?: current.delivered,
+                endedEarly = terminal && percent != 100
+            )
+        }
+    }
+
+    /**
      * Called by pump drivers to report delivery progress.
      * Purely informational — does not control dialog lifecycle.
      */
@@ -176,18 +191,20 @@ class BolusProgressData(
 
     /**
      * Generation-scoped completion for a single master bolus command (mirror of [clear]). Guards BOTH the immediate
-     * percent=100 stamp AND the delayed null-clear against [expectedGeneration] (this command's [start] token): if a
+     * percent=100 stamp (unless explicitly ended early) AND the delayed null-clear against [expectedGeneration]: if a
      * NEWER bolus has begun (generation bumped past the token), a finishing/older bolus can neither stamp completion
      * onto NOR clear the newer bolus's progress state. The stamp also clears any stall flag (a terminal Complete with
      * no intervening Active frame must not keep the "connection lost" UI). Check-and-mutate is atomic via [update].
      */
     fun completeAndAutoClear(expectedGeneration: Long) {
         _state.update { current ->
-            if (current != null && generation.load() == expectedGeneration) current.copy(percent = 100, stalled = false) else current
+            if (current != null && generation.load() == expectedGeneration && !current.endedEarly)
+                current.copy(percent = 100, stalled = false)
+            else current
         }
         appScope.launch {
             delay(AUTO_CLEAR_DELAY_MS)
-            if (generation.load() == expectedGeneration) _state.value = null
+            clear(expectedGeneration)
         }
     }
 
@@ -272,5 +289,7 @@ data class BolusProgressState(
      * stop arriving (lost connection / relay outage) before a terminal frame. Drives the dialog's
      * "connection lost" state + manual dismiss. Always false for a local (master) bolus.
      */
-    val stalled: Boolean = false
+    val stalled: Boolean = false,
+    /** The driver ended without confirming the full amount. Keep its status until the queue clears it. */
+    val endedEarly: Boolean = false
 )

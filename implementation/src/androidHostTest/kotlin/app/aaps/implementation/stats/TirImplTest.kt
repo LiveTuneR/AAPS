@@ -3,8 +3,26 @@ package app.aaps.implementation.stats
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import org.mockito.kotlin.any
 
 class TirImplTest {
+    @Test fun yesterdayDoesNotGetATodayRowAtExactMidnight() = kotlinx.coroutines.test.runTest {
+        val clock = mock<app.aaps.core.interfaces.utils.DateUtil>()
+        val db = mock<app.aaps.core.interfaces.db.PersistenceLayer>()
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        val midnight = app.aaps.core.interfaces.utils.MidnightTime.before(now, app.aaps.core.data.time.SystemTimeZone.current())
+        whenever(clock.now()).thenReturn(now)
+        val rows = listOf(midnight - 1, midnight).map {
+            app.aaps.core.data.model.GV(timestamp = it, value = 110.0, raw = 110.0, noise = 0.0,
+                trendArrow = app.aaps.core.data.model.TrendArrow.FLAT, sourceSensor = app.aaps.core.data.model.SourceSensor.AIDEX)
+        }
+        whenever(db.getBgReadingsDataFromTimeToTime(any(),any(),any())).thenReturn(rows)
+        val data = TirCalculatorImpl(clock,db).calculate(1L,70.0,180.0)
+        assertThat(data.size()).isEqualTo(1)
+        assertThat(data.valueAt(0).inRange).isEqualTo(1)
+    }
 
     private lateinit var tir: TirImpl
     private val testDate = 1000000000L

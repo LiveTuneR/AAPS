@@ -13,6 +13,11 @@
     <string name="review_index">%1$d / %2$d</string>
     <string name="review_event">%1$s  ·  %2$s г</string>
     <string name="review_extended">Длительные углеводы</string>
+    <string name="review_extended_window">Длительные углеводы · %1$d мин</string>
+    <string name="review_later_extended">%1$s · ещё запись длительных углеводов · %2$s г на %3$d мин</string>
+    <string name="review_peak_time">Максимум среди доступных измерений в %1$s</string>
+    <string name="review_peak_archive">Максимум среди доступных измерений в %1$s · архив Lumi</string>
+    <string name="review_smb_first">Первая запись SMB в %1$s · за первый час записей SMB %2$d</string>
     <string name="review_overlap">В этом интервале есть ещё запись углеводов. Причина ввода неизвестна.</string>
     <string name="review_units">Глюкоза по сенсору, %1$s</string>
     <string name="review_start">При записи</string>

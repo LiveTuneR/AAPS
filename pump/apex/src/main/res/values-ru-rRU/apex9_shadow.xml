@@ -1,0 +1,28 @@
+<resources>
+    <string name="apex_shadow_choice">Apex V4 · сравнение подачи (Shadow)</string>
+    <string name="apex_shadow_summary">При свободной связи запрашивать счётчики помпы. Дополнительный обмен Bluetooth для протоколов 4.11 и 4.12 в режиме «Авто». Локальный CSV за семь дат по UTC. На терапию не влияет.</string>
+    <string name="apex_shadow_title">V4 · только наблюдение</string>
+    <string name="apex_shadow_wait">Ожидаются два сопоставимых показания</string>
+    <string name="apex_shadow_baseline">Начальные счётчики записаны</string>
+    <string name="apex_shadow_last">Базал за последний интервал</string>
+    <string name="apex_shadow_pending">Ожидание сверки болюса с журналом</string>
+    <string name="apex_shadow_missing">Нет однозначных данных профиля или истории</string>
+    <string name="apex_shadow_clock">Расхождение часов или смена времени</string>
+    <string name="apex_shadow_reset">Новый отсчёт после пропуска или сброса счётчиков</string>
+    <string name="apex_shadow_busy">Помпа занята или запрос прерван</string>
+    <string name="apex_shadow_invalid">Нет полных суточных данных</string>
+    <string name="apex_shadow_status">Счётчики изменились после чтения статуса</string>
+    <string name="apex_shadow_unsupported">Нужны автоопределение прошивки и поддерживаемый протокол 4.11 или 4.12</string>
+    <string name="apex_shadow_error">Сравнение недоступно</string>
+    <string name="apex_shadow_session">За сеанс · %1$d инт. · %2$d мин · отложено попыток %3$d</string>
+    <string name="apex_shadow_values">V4 %1$.4f Ед  ·  Apex9 %2$.4f Ед  ·  Δ %3$+.4f Ед</string>
+    <string name="apex_shadow_totals">Базал только за сопоставленные интервалы</string>
+    <string name="apex_shadow_max">Максимальная разница за интервал по модулю %1$.4f Ед</string>
+    <string name="apex_shadow_storage">Часть наблюдений не удалось сохранить</string>
+    <string name="apex_shadow_save">Сохранить сравнение в CSV</string>
+    <string name="apex_shadow_saved">CSV со сравнением сохранён</string>
+    <string name="apex_shadow_details">Данные не влияют на подачу. В CSV есть время и количество инсулина.</string>
+    <string name="apex_shadow_bolus">Расхождение по болюсу %1$+.4f Ед · предварительно</string>
+    <string name="apex_shadow_confirmed">Болюсы за те же интервалы · совпало %1$.4f Ед</string>
+    <string name="apex_shadow_unsettled">Попытки с расхождением по болюсу · %1$d. Подробности в CSV.</string>
+</resources>

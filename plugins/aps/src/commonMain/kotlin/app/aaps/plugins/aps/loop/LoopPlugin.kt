@@ -300,25 +300,6 @@ class LoopPlugin(
         return modes
     }
 
-    /**
-     * A precondition that is reported rather than enforced.
-     *
-     * These used to be `assert`, which is not one behaviour across platforms. The JVM checks
-     * assertions only under `-ea`, which Android never sets, so on a phone they have always done
-     * nothing. Kotlin/Native turns them on in a **debug** binary, so the very same lines threw
-     * `AssertionError` on iOS - out of the middle of a running mode change, failing a user action
-     * that Android completes without complaint. A precondition that is ignored on one platform and
-     * aborts on another is worse than one that only reports, especially where the failure lands on
-     * the insulin path.
-     *
-     * Logging is the behaviour worth keeping of the two. Every case below is a combination the UI is
-     * meant to prevent and the code that follows already copes with; what was missing was any way to
-     * learn that a caller had got it wrong, which `assert` never provided on Android either.
-     */
-    private inline fun expected(condition: Boolean, message: () -> String) {
-        if (!condition) aapsLogger.error(LTag.CORE, "Running mode precondition failed: ${message()}")
-    }
-
     override suspend fun handleRunningModeChange(newRM: RM.Mode, action: Action, source: Sources, listValues: List<ValueWithUnit>, durationInMinutes: Int, profile: Profile): Boolean {
         val now = dateUtil.now()
         val currentRM = runningModeRecord()
@@ -326,10 +307,19 @@ class LoopPlugin(
             // do nothing. Handled in runningModePreCheck
             return false
         }
-        // Preconditions (hardcoded logic). Logged rather than asserted - see `expected`.
-        expected(!newRM.mustBeTemporary() || durationInMinutes > 0) { "$newRM must be temporary but duration is $durationInMinutes" }
-        expected(!newRM.isLoopRunning() || durationInMinutes == 0) { "$newRM is a running mode but carries duration $durationInMinutes" }
-        expected(newRM != RM.Mode.RESUME || currentRM.isTemporary()) { "RESUME from a permanent mode ${currentRM.mode}" }
+        // A zero duration is a permanent row. Reject impossible combinations before either
+        // writing a replacement or ending the active row. DISABLED_LOOP supports both forms.
+        val invalid = when {
+            durationInMinutes < 0                               -> "$newRM has a negative duration"
+            newRM.mustBeTemporary() && durationInMinutes == 0   -> "$newRM must be temporary"
+            newRM.isLoopRunning() && durationInMinutes != 0     -> "$newRM is a running mode but carries duration $durationInMinutes"
+            newRM == RM.Mode.RESUME && !currentRM.isTemporary() -> "RESUME from a permanent mode ${currentRM.mode}"
+            else                                                -> null
+        }
+        if (invalid != null) {
+            aapsLogger.error(LTag.CORE, "Running mode precondition failed: $invalid")
+            return false
+        }
 
         // Change running mode
         when (newRM) {
@@ -852,6 +842,15 @@ class LoopPlugin(
     /**
      * expect absolute request and allow both absolute and percent response based on pump capabilities
      * TODO: update pump drivers to support APS request in %
+     *
+     * A running temp of the same rate is kept when it has more than 5 minutes left and the request would
+     * not make it end at least 30 minutes later. This saves pump commands.
+     *
+     * The running temp is kept also when the request is shorter. This is on purpose, do not change it.
+     * A running zero temp may be paying back an SMB (insulin given in advance) or protecting against a
+     * predicted low. Cutting it short would deliver insulin that an earlier decision held back, and that
+     * can lead to overdosing. So the algorithm's request "Shortening ...m long zero temp to 30m", made
+     * when the CGM data is not reliable, is never sent to the pump. See issue #5735.
      */
     private suspend fun applyTBRRequest(request: APSResult, profile: Profile): PumpEnactResult {
         if (!request.isTempBasalRequested)
@@ -894,6 +893,7 @@ class LoopPlugin(
                     profile
                 )
             ) {
+                // Same rate: the running temp is kept, also when the request is shorter. See the KDoc above.
                 aapsLogger.debug(LTag.APS, "applyAPSRequest: Temp basal set correctly")
                 return pumpEnactResultProvider().percent(request.percent)
                     .enacted(false).success(true).duration(activeTemp.plannedRemainingMinutes)
@@ -915,6 +915,7 @@ class LoopPlugin(
                     request.rate - activeTemp.convertedToAbsolute(now, profile)
                 ) < pump.pumpDescription.basalStep
             ) {
+                // Same rate: the running temp is kept, also when the request is shorter. See the KDoc above.
                 aapsLogger.debug(LTag.APS, "applyAPSRequest: Temp basal set correctly")
                 return pumpEnactResultProvider().absolute(activeTemp.convertedToAbsolute(now, profile))
                     .enacted(false).success(true).duration(activeTemp.plannedRemainingMinutes)
@@ -1021,8 +1022,11 @@ class LoopPlugin(
      * Pure DB write: the RunningModeReconciler observes the change and cancels any active TBR
      * on the pump side.
      */
-    suspend fun suspendLoop(mode: RM.Mode, autoForced: Boolean, reasons: String?, durationInMinutes: Int, action: Action, source: Sources, note: String? = null, listValues: List<ValueWithUnit> = emptyList()) {
-        expected(mode == RM.Mode.SUSPENDED_BY_PUMP || mode == RM.Mode.SUSPENDED_BY_USER || mode == RM.Mode.SUSPENDED_BY_DST) { "$mode is not a suspend mode" }
+    private suspend fun suspendLoop(mode: RM.Mode, autoForced: Boolean, reasons: String?, durationInMinutes: Int, action: Action, source: Sources, note: String? = null, listValues: List<ValueWithUnit> = emptyList()) {
+        if (durationInMinutes <= 0 || (mode != RM.Mode.SUSPENDED_BY_PUMP && mode != RM.Mode.SUSPENDED_BY_USER && mode != RM.Mode.SUSPENDED_BY_DST)) {
+            aapsLogger.error(LTag.CORE, "Running mode precondition failed: invalid suspend $mode ($durationInMinutes min)")
+            return
+        }
         persistenceLayer.insertOrUpdateRunningMode(
             runningMode = RM(timestamp = dateUtil.now(), duration = T.mins(durationInMinutes.toLong()).msecs(), mode = mode, autoForced = autoForced, reasons = reasons),
             action = action,
@@ -1077,20 +1081,30 @@ class LoopPlugin(
                 iob = lastRun.request?.iob?.jsonObject(dateUtil)?.with {
                     put("time", dateUtil.toISOString(lastRun.lastAPSRun))
                 }
-                // Snapshot the mutable field once: the APS loop (invoke()) can null/reassign
+                // Snapshot the mutable fields once: the APS loop (invoke()) can null/reassign
                 // lastRun.tbrSetByPump concurrently, so re-dereferencing it with !! below raced and
                 // threw NPE. A single read is also a consistent snapshot (it was read 3x before).
-                val tbrSetByPump = lastRun.tbrSetByPump
-                if (tbrSetByPump?.enacted == true) { // enacted
-                    val pumpJson = tbrSetByPump.jsonObject(profile.getBasal())
+                // Null when the pump did not enact it.
+                val tbrSetByPump = lastRun.tbrSetByPump?.takeIf { it.enacted }
+                val smbSetByPump = lastRun.smbSetByPump?.takeIf { it.enacted }
+                // Also a run that gave only an SMB and kept the running temp basal. Such a run sent no
+                // enacted, and the SMB was read from the temp basal result, so it was always 0 (#5797).
+                if (tbrSetByPump != null || smbSetByPump != null) {
                     enacted = lastRun.request?.let { request ->
-                        request.json()?.with {
-                            // The elements straight through, not the numbers: a cancelled temp reports
-                            // integer 0 and re-reading it as a Double would upload 0.0. `getValue`
-                            // throws when the result carries neither, as it always has - that is an
-                            // SMB only result, which `tbrSetByPump` never holds.
-                            put("rate", pumpJson.getValue("rate"))
-                            put("duration", pumpJson.getValue("duration"))
+                        request.json()?.let { json ->
+                            // No temp basal was set: the rate and duration of the request must not go up.
+                            // Nightscout shows the rate and duration of enacted as a temp basal started.
+                            if (tbrSetByPump != null) json else JsonObject(json - "rate" - "duration")
+                        }?.with {
+                            tbrSetByPump?.let {
+                                val pumpJson = it.jsonObject(profile.getBasal())
+                                // The elements straight through, not the numbers: a cancelled temp reports
+                                // integer 0 and re-reading it as a Double would upload 0.0. `getValue`
+                                // throws when the result carries neither, as it always has - that is an
+                                // SMB only result, which `tbrSetByPump` never holds.
+                                put("rate", pumpJson.getValue("rate"))
+                                put("duration", pumpJson.getValue("duration"))
+                            }
                             put("received", true)
                             putJsonObject("requested") {
                                 put("duration", request.duration)
@@ -1098,7 +1112,7 @@ class LoopPlugin(
                                 put("temp", "absolute")
                                 put("smb", request.smb)
                             }
-                            put("smb", tbrSetByPump.bolusDelivered)
+                            put("smb", smbSetByPump?.bolusDelivered ?: 0.0)
                         }
                     }
                 }

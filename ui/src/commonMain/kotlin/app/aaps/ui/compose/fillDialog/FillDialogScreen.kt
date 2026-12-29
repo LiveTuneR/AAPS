@@ -145,6 +145,7 @@ fun FillDialogScreen(
                 elementType = ElementType.FILL,
                 lines = viewModel.buildConfirmationSummary(),
                 onConfirm = {
+                    showConfirmation = false
                     viewModel.confirmAndSave()
                     onNavigateBack()
                 },

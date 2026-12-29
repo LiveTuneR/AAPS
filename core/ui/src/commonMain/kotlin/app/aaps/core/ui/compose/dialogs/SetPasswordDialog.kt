@@ -52,10 +52,6 @@ fun SetPasswordDialog(
     var password2 by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
     AlertDialog(
         onDismissRequest = onCancel,
         icon = {
@@ -72,6 +68,8 @@ fun SetPasswordDialog(
             )
         },
         text = {
+            // Request focus after the dialog content has attached the text field.
+            LaunchedEffect(Unit) { focusRequester.requestFocus() }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

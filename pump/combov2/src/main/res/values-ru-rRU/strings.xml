@@ -79,6 +79,7 @@
     <string name="combov2_cannot_deliver_pump_suspended">Болюс не подан - помпа остановлена</string>
     <string name="combov2_insufficient_insulin_in_reservoir">Недостаточно инсулина в резервуаре</string>
     <string name="combov2_bolus_cancelled">Болюс отменен</string>
+    <string name="combov2_bolus_full_unconfirmed">Полная подача не подтверждена. Проверьте историю помпы.</string>
     <string name="combov2_bolus_delivery_failed">Подача болюса не состоялась. Чтобы удостовериться, проверьте помпу во избежание двойного болюса и повторите подачу. Для защиты от ложных срабатываний болюсы не повторяются автоматически.</string>
     <string name="combov2_bolus_not_delivered">Болюс не подан</string>
     <string name="combov2_cannot_access_pump_data">Не удается получить данные с помпы; следует заново выполнить сопряжение</string>

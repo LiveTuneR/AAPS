@@ -1,7 +1,10 @@
 package app.aaps.appshell
 
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import app.aaps.core.interfaces.pump.BolusProgressState
 import app.aaps.core.interfaces.pump.PumpInsulin
 import app.aaps.core.keys.interfaces.TextRef
@@ -53,6 +56,13 @@ class BolusProgressOverlayTest {
     }
 
     private fun dialogCount() = compose.onAllNodes(isDialog()).fetchSemanticsNodes().size
+
+    @Test
+    fun `a finished partial bolus keeps the outcome and has no live Stop button`() {
+        show(state(isSMB = false).copy(status = TextRef.Literal("Ended early"), endedEarly = true))
+        compose.onNodeWithText("Ended early").assertIsDisplayed()
+        assertThat(compose.onAllNodes(hasClickAction()).fetchSemanticsNodes()).isEmpty()
+    }
 
     @Test
     fun `a standard bolus shows the modal dialog`() {

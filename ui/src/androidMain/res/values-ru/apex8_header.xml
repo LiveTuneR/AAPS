@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="apex9_input_cgm">CGM в этом расчёте</string>
+    <string name="apex9_input_cob">Точка расчёта COB</string>
+    <string name="apex9_input_age_difference">Точка COB старше показания CGM на %1$d с.</string>
     <string name="apex8_header_temp">Врем. цель</string>
     <string name="apex8_header_adjusted">Цель APS</string>
     <string name="apex8_header_base">(база %1$s)</string>

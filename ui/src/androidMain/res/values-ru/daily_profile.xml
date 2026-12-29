@@ -19,6 +19,7 @@
     <string name="review_tag_unknown">Неизвестно</string>
     <string name="review_tag_with">С едой</string>
     <string name="review_tag_without">Без еды</string>
+    <string name="review_tag_low">Купирование гипогликемии</string>
     <string name="review_filter_all">Все</string>
     <string name="review_filter_repeat">Повтор за 3 ч</string>
     <string name="review_filter_gaps">С пропусками</string>

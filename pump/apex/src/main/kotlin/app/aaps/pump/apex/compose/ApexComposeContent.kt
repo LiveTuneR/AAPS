@@ -1,5 +1,7 @@
 package app.aaps.pump.apex.compose
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.RowScope
@@ -26,16 +28,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.ui.compose.ComposablePluginContent
 import app.aaps.core.ui.compose.LocalSnackbarHostState
@@ -49,9 +55,14 @@ import app.aaps.pump.apex.bolus.ApexBolusState
 import app.aaps.pump.apex.R
 import app.aaps.pump.apex.connectivity.FirmwareVersion
 import app.aaps.pump.apex.diagnostics.ApexTrace
+import app.aaps.pump.apex.shadow.ShadowJournal
+import app.aaps.pump.apex.shadow.Verdict
 import app.aaps.pump.apex.utils.keys.ApexBooleanKey
 import app.aaps.pump.apex.utils.keys.ApexStringKey
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -73,6 +84,7 @@ class ApexComposeContent(
         onSettings: (() -> Unit)?,
     ) {
         val context = LocalContext.current
+        val resources = LocalResources.current
         val snackbar = LocalSnackbarHostState.current
         val scope = rememberCoroutineScope()
         val linkState by commDirector.linkState.collectAsStateWithLifecycle()
@@ -80,26 +92,38 @@ class ApexComposeContent(
         val reservoir by pump.reservoirFlow.collectAsStateWithLifecycle()
         val battery by pump.batteryFlow.collectAsStateWithLifecycle()
         val unresolvedBolus by bolusCoordinator.active.collectAsStateWithLifecycle()
-        var reconciling by remember { mutableStateOf(false) }
-        var showManualConfirmation by remember { mutableStateOf(false) }
-        var showBolusDetails by remember { mutableStateOf(false) }
-        var diagnosticTick by remember { mutableIntStateOf(0) }
-        LaunchedEffect(Unit) {
-            while (true) {
-                delay(1_000L)
-                diagnosticTick++
-            }
-        }
-        @Suppress("UNUSED_VARIABLE") val tick = diagnosticTick
-        val snapshot = commDirector.diagnosticSnapshot()
-        val selectedVersion = FirmwareVersion.entries.firstOrNull {
-            it.name == preferences.get(ApexStringKey.FirmwareVer)
-        } ?: FirmwareVersion.AUTO
+        val queueDepth by commDirector.queueDepth.collectAsStateWithLifecycle()
+        val pendingName by commDirector.pendingName.collectAsStateWithLifecycle()
+        val operationId = unresolvedBolus?.operationUuid
+        val canResolve = operationId != null && bolusCoordinator.canOperatorResolve(operationId)
+        var reconciling by remember(operationId) { mutableStateOf(false) }
+        var showManualConfirmation by remember(operationId, canResolve) { mutableStateOf(false) }
+        var showBolusDetails by remember(operationId) { mutableStateOf(false) }
+        val firmware by preferences.observe(ApexStringKey.FirmwareVer).collectAsStateWithLifecycle()
+        val enabled by preferences.observe(ApexBooleanKey.EnableExperimentalControl).collectAsStateWithLifecycle()
+        val selectedVersion = FirmwareVersion.entries.firstOrNull { it.name == firmware } ?: FirmwareVersion.AUTO
         val controlAllowed = ApexCompatibility.isControlEligible(
             version = pump.firmwareVersion,
             selectedVersion = selectedVersion,
-            enabled = preferences.get(ApexBooleanKey.EnableExperimentalControl),
+            enabled = enabled,
         )
+
+        fun runCheck(successText: Int, block: suspend () -> Boolean) {
+            if (reconciling || operationId == null || operationId != bolusCoordinator.active.value?.operationUuid) return
+            reconciling = true
+            scope.launch {
+                val resolved = try {
+                    block()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    false
+                } finally {
+                    reconciling = false
+                }
+                snackbar.showSnackbar(resources.getString(if (resolved) successText else R.string.diagnostic_reconcile_failed))
+            }
+        }
 
         val navigationIcon: @Composable () -> Unit = {
             IconButton(onClick = onNavigateBack) {
@@ -115,6 +139,7 @@ class ApexComposeContent(
             }
             IconButton(onClick = {
                 scope.launch {
+                    val snapshot = commDirector.diagnosticSnapshot()
                     trace.record(
                         "manual_export_requested",
                         generation = snapshot.generation,
@@ -127,7 +152,7 @@ class ApexComposeContent(
                         ),
                     )
                     val result = runCatching { trace.share(context) }
-                    if (result.isFailure) snackbar.showSnackbar(context.getString(R.string.diagnostic_export_failed))
+                    if (result.isFailure) snackbar.showSnackbar(resources.getString(R.string.diagnostic_export_failed))
                 }
             }) {
                 Icon(Icons.Filled.Share, contentDescription = stringResource(R.string.diagnostic_export))
@@ -151,8 +176,8 @@ class ApexComposeContent(
         ) {
             StatusRow(stringResource(R.string.diagnostic_link_state), linkStateLabel(linkState))
             StatusRow(stringResource(R.string.diagnostic_generation), linkState.generation.toString())
-            StatusRow(stringResource(R.string.diagnostic_pending), snapshot.pendingCommand ?: "-")
-            StatusRow(stringResource(R.string.diagnostic_queue), snapshot.queuedCommands.toString())
+            StatusRow(stringResource(R.string.diagnostic_pending), pendingName ?: "-")
+            StatusRow(stringResource(R.string.diagnostic_queue), queueDepth.toString())
             StatusRow(
                 stringResource(R.string.diagnostic_control),
                 stringResource(
@@ -171,7 +196,7 @@ class ApexComposeContent(
                 Text(stringResource(R.string.bolus_uncertain_title), style = MaterialTheme.typography.titleMedium)
                 StatusRow(stringResource(R.string.diagnostic_bolus_state), bolusStateLabel(operation.state))
                 StatusRow(stringResource(R.string.diagnostic_bolus_operation), operation.operationUuid.take(8))
-                StatusRow(stringResource(R.string.diagnostic_bolus_requested), String.format("%.3f U / %d", operation.requestedUnits, operation.encodedSteps))
+                StatusRow(stringResource(R.string.diagnostic_bolus_requested), stringResource(R.string.diagnostic_requested_steps, operation.requestedUnits, operation.encodedSteps))
                 StatusRow(stringResource(R.string.diagnostic_bolus_created), formatTimestamp(operation.createdUtc))
                 StatusRow(stringResource(R.string.diagnostic_bolus_transport), transportLabel(operation.transportWriteIssued))
                 StatusRow(stringResource(R.string.diagnostic_bolus_accepted), yesNoUnknown(operation.acceptedObserved.takeIf { operation.acceptedUtc != null }))
@@ -180,7 +205,7 @@ class ApexComposeContent(
                 StatusRow(stringResource(R.string.diagnostic_bolus_latest_history), historyResult(operation.latestHistoryResult, operation.latestHistoryCheckedUtc))
                 StatusRow(stringResource(R.string.diagnostic_bolus_full_history), historyResult(operation.fullHistoryResult, operation.fullHistoryCheckedUtc))
                 StatusRow(stringResource(R.string.diagnostic_bolus_last_error), reconciliationReasonLabel(operation.reconciliationReason))
-                StatusRow(stringResource(R.string.diagnostic_bolus_age), formatDuration(System.currentTimeMillis() - operation.createdUtc))
+                OperationAge(operation.createdUtc)
                 StatusRow(stringResource(R.string.diagnostic_bolus_last_reconcile), formatTimestamp(operation.lastReconciliationUtc ?: 0L))
                 StatusRow(stringResource(R.string.diagnostic_bolus_attempts), "${operation.automaticAttempts} auto / ${operation.manualAttempts} manual")
                 StatusRow(stringResource(R.string.diagnostic_bolus_next_attempt), formatTimestamp(operation.nextAutomaticAttemptUtc ?: 0L))
@@ -188,11 +213,8 @@ class ApexComposeContent(
                 Text(stringResource(R.string.bolus_blocked_commands))
                 Button(
                     onClick = {
-                        scope.launch {
-                            reconciling = true
-                            val resolved = plugin.reconcileBolusForUi() && bolusCoordinator.current() == null
-                            snackbar.showSnackbar(context.getString(if (resolved) R.string.diagnostic_reconcile_success else R.string.diagnostic_reconcile_failed))
-                            reconciling = false
+                        runCheck(R.string.diagnostic_reconcile_success) {
+                            plugin.reconcileBolusForUi() && bolusCoordinator.current() == null
                         }
                     },
                     enabled = !reconciling,
@@ -204,12 +226,12 @@ class ApexComposeContent(
                 if (showBolusDetails) {
                     Text(
                         "${operation.state.name}\n${operation.transportOutcome ?: "UNKNOWN"}\n" +
-                            "generation=${operation.transportGeneration ?: snapshot.generation}",
+                            "generation=${operation.transportGeneration ?: linkState.generation}",
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
-                if (bolusCoordinator.canOperatorResolve(operation.operationUuid)) {
-                    OutlinedButton(onClick = { showManualConfirmation = true }, modifier = Modifier.fillMaxWidth()) {
+                if (canResolve) {
+                    OutlinedButton(onClick = { showManualConfirmation = true }, enabled = !reconciling, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.diagnostic_manual_resolve))
                     }
                 }
@@ -221,9 +243,8 @@ class ApexComposeContent(
                         confirmButton = {
                             Button(onClick = {
                                 showManualConfirmation = false
-                                scope.launch {
-                                    val recorded = plugin.operatorConfirmBolusNotDelivered(operation.operationUuid)
-                                    snackbar.showSnackbar(context.getString(if (recorded) R.string.diagnostic_manual_recorded else R.string.diagnostic_reconcile_failed))
+                                runCheck(R.string.diagnostic_manual_recorded) {
+                                    plugin.operatorConfirmBolusNotDelivered(operation.operationUuid)
                                 }
                             }) { Text(stringResource(R.string.diagnostic_manual_confirm)) }
                         },
@@ -245,8 +266,110 @@ class ApexComposeContent(
                 pump.firmwareVersion?.let { "${it.protocolMajor}.${it.protocolMinor}" } ?: "-",
             )
             StatusRow(stringResource(R.string.diagnostic_last_data), formatTimestamp(lastDataTime))
-            StatusRow(stringResource(R.string.diagnostic_reservoir), String.format("%.3f U", reservoir.cU))
+            pump.status?.let { current ->
+                StatusRow(stringResource(R.string.apex_pump_clock), formatTimestamp(current.dateTime.millis))
+                current.tbr?.let { temp ->
+                    StatusRow(stringResource(R.string.apex_temp_until), formatTimestamp(temp.endsAt(current.dateTime.millis)))
+                }
+                pump.lastV1?.alarmCodes?.distinct()?.takeIf { it.isNotEmpty() }?.let { codes ->
+                    StatusRow(stringResource(R.string.apex_alarm_codes), codes.joinToString { "0x%04X".format(it) })
+                }
+            }
+            StatusRow(stringResource(R.string.diagnostic_reservoir), stringResource(R.string.overview_pump_reservoir, reservoir.cU))
             StatusRow(stringResource(R.string.diagnostic_battery), battery?.let { "$it%" } ?: "-")
+            if (preferences.get(ApexBooleanKey.LogInsulinChange) && preferences.get(ApexBooleanKey.RefillJournal)) {
+                val refills by pump.refillStatus.collectAsStateWithLifecycle()
+                HorizontalDivider()
+                val label = when {
+                    refills.retry -> stringResource(R.string.apex_refill_retry)
+                    refills.skipped -> stringResource(R.string.apex_refill_skipped)
+                    refills.checkedAt == 0L -> stringResource(R.string.apex_refill_wait)
+                    refills.reservoir == null && refills.cannula == null -> stringResource(R.string.apex_refill_empty)
+                    else -> formatTimestamp(refills.checkedAt)
+                }
+                StatusRow(stringResource(R.string.apex_refill_title), label)
+                refills.reservoir?.let { StatusRow(stringResource(R.string.apex_refill_tubing), formatTimestamp(it)) }
+                refills.cannula?.let { StatusRow(stringResource(R.string.apex_refill_cannula), formatTimestamp(it)) }
+            }
+            if (preferences.get(ApexBooleanKey.ShadowV4)) ShadowPanel()
+        }
+    }
+
+    @Composable
+    private fun OperationAge(createdUtc: Long) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        var now by remember(createdUtc) { mutableLongStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(lifecycle, createdUtc) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    now = System.currentTimeMillis()
+                    delay(1_000L)
+                }
+            }
+        }
+        StatusRow(stringResource(R.string.diagnostic_bolus_age), formatDuration(now - createdUtc))
+    }
+
+    @Composable
+    private fun ShadowPanel() {
+        val context = LocalContext.current
+        val resources = LocalResources.current
+        val scope = rememberCoroutineScope()
+        val snackbar = LocalSnackbarHostState.current
+        val serial by preferences.observe(ApexStringKey.SerialNumber).collectAsStateWithLifecycle()
+        val state by pump.shadowStatus.collectAsStateWithLifecycle()
+        val last = state.last
+        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+            if (uri != null) scope.launch {
+                val message = try {
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                            ShadowJournal(context.noBackupFilesDir, serial).export(System.currentTimeMillis(), it)
+                        }
+                    }
+                    R.string.apex_shadow_saved
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    R.string.diagnostic_export_failed
+                }
+                snackbar.showSnackbar(resources.getString(message))
+            }
+        }
+        HorizontalDivider()
+        Text(stringResource(R.string.apex_shadow_title), style = MaterialTheme.typography.titleMedium)
+        val label = when (last?.verdict) {
+            null -> R.string.apex_shadow_wait
+            Verdict.BASELINE -> R.string.apex_shadow_baseline
+            Verdict.COMPARABLE -> R.string.apex_shadow_last
+            Verdict.BOLUS_PENDING -> R.string.apex_shadow_pending
+            Verdict.MISSING_ROWS -> R.string.apex_shadow_missing
+            Verdict.CLOCK -> R.string.apex_shadow_clock
+            Verdict.GAP, Verdict.RESET -> R.string.apex_shadow_reset
+            Verdict.BUSY -> R.string.apex_shadow_busy
+            Verdict.UNAVAILABLE, Verdict.INVALID -> R.string.apex_shadow_invalid
+            Verdict.STATUS -> R.string.apex_shadow_status
+            Verdict.UNSUPPORTED -> R.string.apex_shadow_unsupported
+            Verdict.ERROR -> R.string.apex_shadow_error
+        }
+        if (last == null) Text(stringResource(label))
+        else StatusRow(stringResource(label), formatTimestamp(last.pulse.wall))
+        if (last?.verdict == Verdict.COMPARABLE)
+            Text(stringResource(R.string.apex_shadow_values, last.basal!!, last.units!!.basal, last.basalDelta!!))
+        if (last?.verdict == Verdict.BOLUS_PENDING)
+            Text(stringResource(R.string.apex_shadow_bolus, last.bolusDelta!!))
+        Text(stringResource(R.string.apex_shadow_session, state.intervals, state.minutes, state.deferred))
+        if (state.pendingAttempts > 0) Text(stringResource(R.string.apex_shadow_unsettled, state.pendingAttempts))
+        if (state.intervals > 0) {
+            StatusRow(stringResource(R.string.apex_shadow_totals),
+                stringResource(R.string.apex_shadow_values, state.v4, state.aaps, state.v4 - state.aaps))
+            Text(stringResource(R.string.apex_shadow_max, state.maxAbs))
+            Text(stringResource(R.string.apex_shadow_confirmed, state.bolus))
+        }
+        if (state.storageError) Text(stringResource(R.string.apex_shadow_storage), color = MaterialTheme.colorScheme.error)
+        Text(stringResource(R.string.apex_shadow_details), style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { save.launch("apex-v4-shadow.csv") }, enabled = serial.isNotBlank()) {
+            Text(stringResource(R.string.apex_shadow_save))
         }
     }
 
@@ -297,14 +420,26 @@ class ApexComposeContent(
     })
 
     @Composable
-    private fun historyResult(result: String?, timestamp: Long?): String =
-        "${result ?: stringResource(R.string.diagnostic_no_data)} · ${formatTimestamp(timestamp ?: 0L)}"
+    private fun historyResult(result: String?, timestamp: Long?): String {
+        val label = when (result) {
+            "AMBIGUOUS" -> stringResource(R.string.apex_history_multiple)
+            "ALREADY_USED" -> stringResource(R.string.apex_history_used)
+            "RECHECK" -> stringResource(R.string.apex_history_recheck)
+            "REGRESSED" -> stringResource(R.string.apex_history_regressed)
+            null -> stringResource(R.string.diagnostic_no_data)
+            else -> result
+        }
+        return "$label · ${formatTimestamp(timestamp ?: 0L)}"
+    }
 
     @Composable
     private fun reconciliationReasonLabel(reason: String?): String = when (reason) {
         "legacy_transport_evidence_incomplete" -> stringResource(R.string.diagnostic_reason_legacy_unknown)
         "full_history_no_match" -> stringResource(R.string.diagnostic_reason_full_no_match)
         "latest_history_no_match" -> stringResource(R.string.diagnostic_reason_latest_no_match)
+        "history_ambiguous" -> stringResource(R.string.apex_history_multiple)
+        "history_regressed" -> stringResource(R.string.apex_history_regressed)
+        "history_already_used" -> stringResource(R.string.apex_history_used)
         "different_pump_identity" -> stringResource(R.string.diagnostic_reason_different_pump)
         "history_query_timeout" -> stringResource(R.string.diagnostic_reason_query_timeout)
         "reconnect_failed" -> stringResource(R.string.diagnostic_reason_reconnect_failed)

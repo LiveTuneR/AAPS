@@ -1,5 +1,9 @@
 <resources>
     <string name="apex_hc_title">Activity</string>
+    <string name="apex_hc_load">Workouts</string>
+    <string name="apex_hc_compact">Background\n%1$s</string>
+    <string name="apex_watch_compact">Watch\nReview</string>
+    <string name="apex_hc_background_denied">No background access to steps or heart rate</string>
     <string name="apex_hc_ready">Workout history · Health Connect</string>
     <string name="apex_hc_check">Refresh activity history</string>
     <string name="apex_hc_access">Request Health Connect access</string>
@@ -15,7 +19,13 @@
     <string name="apex_hc_steps">Steps %1$d</string>
     <string name="apex_hc_pulse">Avg pulse %1$d bpm</string>
     <string name="health_connect_rationale_title">Health Connect activity</string>
-    <string name="health_connect_rationale_body">Tap Refresh to read workouts from the last 24 hours. For the most recent workout ending in the past two hours, AAPS shows the duration, step count and average heart rate. Data is read only while this screen is open. It is never used for insulin calculations. You can revoke permissions in Health Connect.</string>
+    <string name="apex_hc_shadow">Samsung Health background history</string>
+    <string name="apex_hc_waiting">Waiting</string>
+    <string name="apex_hc_off">Off</string>
+    <string name="apex_hc_enable">Enable</string>
+    <string name="apex_hc_disable">Disable</string>
+    <string name="apex_hc_info">With permission, AAPS reads recent steps and heart rate from Samsung Health through Health Connect without a workout. It checks for changes at most once every five minutes while AAPS is running. Summaries go to local diagnostics and its export. This does not control insulin delivery. You can turn it off here or revoke access in Health Connect.</string>
+    <string name="health_connect_rationale_body">Refresh reads workouts from the last day. Optional background history reads steps and pulse from Samsung Health without a workout. AAPS stores local diagnostic summaries and includes them in diagnostic exports. No use in insulin calculations. Revoke permissions in Health Connect.</string>
     <string name="apex_hc_checked">Checked at %1$s</string>
     <string name="apex_hc_last">Last workout · %1$s</string>
     <string name="apex_hc_walk">Walking</string>
@@ -23,4 +33,17 @@
     <string name="apex_hc_bike">Cycling</string>
     <string name="apex_hc_swim">Swimming</string>
     <string name="apex_hc_workout">Workout</string>
+    <string name="apex_watch_review">Watch · Review</string>
+    <string name="apex_watch_marked">Marked</string>
+    <string name="apex_watch_step">Recent steps</string>
+    <string name="apex_watch_both">Steps and higher pulse</string>
+    <string name="apex_watch_pulse">Higher pulse without recent step evidence</string>
+    <string name="apex_watch_recovery">Pulse returning to baseline</string>
+    <string name="apex_watch_unknown">No clear movement signal</string>
+    <string name="apex_watch_reference">Recent pulse reference %1$d bpm</string>
+    <string name="apex_watch_previous">Last step at %2$s. Previous five-minute block · %1$d steps</string>
+    <string name="apex_watch_explain">Shadow mode. Compare this observation with your activity now. Your label is recorded in diagnostics only.</string>
+    <string name="apex_watch_missed">Missed activity</string>
+    <string name="apex_watch_false">False detection</string>
+    <string name="apex_watch_confirmed">Activity detected correctly</string>
 </resources>

@@ -16,8 +16,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -120,8 +120,8 @@ internal fun PlusMinusInputScreen(
     // Internal mutable state — updated immediately on every step so that
     // the captured step() function always sees the current value regardless
     // of whether Compose has recomposed yet.
-    val currentValue = remember { mutableStateOf(value) }
-    SideEffect { currentValue.value = value }
+    val currentValue = remember { mutableDoubleStateOf(value) }
+    SideEffect { currentValue.doubleValue = value }
 
     // Rounding factor derived from the fine step to prevent floating point
     // accumulation (e.g. 0.1 + 0.1 + 0.1 - 0.1 - 0.1 - 0.1 ≠ 0.0 without rounding).
@@ -134,16 +134,16 @@ internal fun PlusMinusInputScreen(
     }
 
     fun step(delta: Double) {
-        val v = currentValue.value
+        val v = currentValue.doubleValue
         val newValue = (round((v + delta) * roundingFactor) / roundingFactor).coerceIn(valueRange)
         if (newValue != v) {
-            currentValue.value = newValue   // update immediately for next step
+            currentValue.doubleValue = newValue   // update immediately for next step
             onValueChange(newValue)
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
     }
 
-    val displayValue = displayText ?: if (currentValue.value == 0.0 && !allowZero) "" else format.format(currentValue.value)
+    val displayValue = displayText ?: if (currentValue.doubleValue == 0.0 && !allowZero) "" else format.format(currentValue.doubleValue)
     val valueFontSize = if (displayText != null) 32.sp else 40.sp
     val labelFontSize = when {
         label.length <= 16 -> 20.sp
@@ -378,6 +378,9 @@ internal fun LoopStatusData.LoopMode.toTextColor(): Color = when (this) {
     LoopStatusData.LoopMode.SUPERBOLUS     -> LoopSuperbolusColor
     LoopStatusData.LoopMode.UNKNOWN        -> LoopUnknownColor
 }
+
+/** The name of the glucose unit the phone uses, as the watch shows it after a value. */
+internal fun glucoseUnitLabel(isMgdl: Boolean): String = if (isMgdl) "mg/dL" else "mmol/L"
 
 @Composable
 internal fun formatDurationMinutes(totalMinutes: Int): String = formatDurationMinutes(LocalContext.current, totalMinutes)

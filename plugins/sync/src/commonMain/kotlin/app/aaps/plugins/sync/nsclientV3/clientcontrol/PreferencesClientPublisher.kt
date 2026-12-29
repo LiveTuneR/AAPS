@@ -1,6 +1,8 @@
 package app.aaps.plugins.sync.nsclientV3.clientcontrol
 
 import app.aaps.core.interfaces.clientcontrol.ClientControlActionDispatcher
+import app.aaps.core.interfaces.clientcontrol.ActionProgress
+import app.aaps.core.interfaces.clientcontrol.FailureReason
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
@@ -92,10 +94,15 @@ class PreferencesClientPublisher(
                     aapsLogger.debug(LTag.NSCLIENT, "ClientControl: preferences.update round-trip keys=${changes.keys}")
                     // Suspends until the round-trip resolves (drives the single app-level modal); further
                     // edits queue in `pending` and ship next — never two concurrent pref round-trips.
-                    clientControlRoundTrip.run(
+                    val result = clientControlRoundTrip.run(
                         ClientControlActionDispatcher.Command.PreferenceEdit(changes),
                         rh.gs(CoreUiStrings.clientcontrol_action_update_settings)
                     )
+                    // Busy is a local rejection before dispatch. Retain the keys for the next
+                    // user edit and re-read their values then. Never replay an unconfirmed send.
+                    if (result is ActionProgress.Rejected && result.reason == FailureReason.Busy) {
+                        pendingMutex.withLock { pending.addAll(batch) }
+                    }
                 }
         }
     }

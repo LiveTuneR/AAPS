@@ -81,6 +81,7 @@ kotlin {
 
         androidMain {
             dependencies {
+                implementation(libs.com.google.zxing.core)
                 implementation(libs.androidx.activity.compose)
                 implementation("androidx.health.connect:connect-client:1.1.0")
                 api(libs.jetbrains.compose.runtime)

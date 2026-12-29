@@ -1,0 +1,37 @@
+<resources>
+    <string name="meal_photo_custom">Custom</string>
+    <string name="meal_photo_refine">Send again with details</string>
+    <string name="meal_photo_access">The service denied access. Check the key and model access.</string>
+    <string name="meal_photo_limit">The service reported a billing or rate limit. No automatic retry.</string>
+    <string name="meal_photo_bad_model">Check the model ID, image support and request format.</string>
+    <string name="meal_photo_connection">The request failed. Check your connection and service. No automatic retry.</string>
+    <string name="meal_photo_title">Estimate carbs from a photo</string>
+    <string name="meal_photo_back">Back to barcode and recipe</string>
+    <string name="meal_photo_privacy">Check the portion in the preview. Crop out people, addresses and labels with personal data. Only an explicit request sends the image and your note to a service you choose. Its charges and data policy apply.</string>
+    <string name="meal_photo_hint">Food, portion and ingredients (optional)</string>
+    <string name="meal_photo_service">Use a trusted service with image support and a Chat Completions endpoint. Settings and key are kept for this dialog only.</string>
+    <string name="meal_photo_url">HTTPS address ending in /chat/completions</string>
+    <string name="meal_photo_model">Vision model ID</string>
+    <string name="meal_photo_token">Access key, if needed</string>
+    <string name="meal_photo_consent">I agree to send the photo and note to %1$s</string>
+    <string name="meal_photo_invalid">Check the HTTPS endpoint. Do not put keys in the address.</string>
+    <string name="meal_photo_send">Send for estimate</string>
+    <string name="meal_photo_failed">No estimate. Check the image, service and model. No values were applied.</string>
+    <string name="meal_photo_range">AI estimate · %1$d–%2$d g carbs</string>
+    <string name="meal_photo_uncertain">Some ingredients or the amount are unclear.</string>
+    <string name="meal_photo_review">The estimate may be wrong. Check the weight and nutrition label. Enter your own verified value. This screen does not deliver insulin.</string>
+    <string name="meal_photo_name">Dish</string>
+    <string name="meal_photo_size">Verified portion weight in g</string>
+    <string name="meal_photo_chosen">Your carb count in g</string>
+    <string name="meal_photo_check">I checked the food, weight and carbs</string>
+    <string name="meal_photo_keep">Keep numbers only in local review history (last 20)</string>
+    <string name="meal_photo_wrong">Check the portion, carbs and allowed range.</string>
+    <string name="meal_photo_replace">Change the draft from %1$d to %2$d g</string>
+    <string name="meal_photo_draft">Transfer to draft</string>
+    <string name="meal_photo_history">Review history</string>
+    <string name="meal_photo_storage">History unavailable. Check storage.</string>
+    <string name="meal_photo_empty">No saved reviews</string>
+    <string name="meal_photo_row">%1$s · %2$s g serving · AI %3$d–%4$d g · chosen %5$d g</string>
+    <string name="meal_photo_clear">Clear review history</string>
+    <string name="meal_photo_confirm_clear">Confirm deletion of local reviews</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_profile_save_error">Не удалось сохранить профиль. Проверьте изменения и повторите попытку.</string>
+    <string name="apex9_import_missing_pump">При импорте будут пропущены отсутствующие на устройстве параметры помпы (%1$d). После импорта проверьте выбор помпы и соединение.</string>
+    <string name="apex9_import_marks_unchanged">Границы графика в файле неверны или пересекаются. Сохранятся текущие значения.</string>
+    <string name="apex9_target_expired">Временная цель завершена. Проверьте значения перед запуском новой.</string>
+    <string name="apex9_insulin_save_first">Перед активацией инсулина сохраните или отмените изменения.</string>
+</resources>

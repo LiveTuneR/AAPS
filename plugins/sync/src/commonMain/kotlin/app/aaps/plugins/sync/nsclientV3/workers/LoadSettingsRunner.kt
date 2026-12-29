@@ -3,7 +3,6 @@ package app.aaps.plugins.sync.nsclientV3.workers
 import app.aaps.core.data.json.OrgJsonCompat.optLongCompat
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.AAPSLogger
-import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.nsclient.NSClientRepository
 import app.aaps.core.interfaces.utils.DateUtil
 
@@ -13,6 +12,7 @@ import app.aaps.core.nssdk.localmodel.configuration.NSRunningConfiguration
 import app.aaps.core.objects.workflow.WorkOutcome
 
 import app.aaps.plugins.sync.nsclientV3.NSClientV3Plugin
+import app.aaps.plugins.sync.nsclientV3.loadFailure
 import app.aaps.plugins.sync.nsclientV3.SettingsIdentifiers
 import app.aaps.plugins.sync.nsclientV3.clientcontrol.MasterDocVerifier
 import app.aaps.plugins.sync.nsclientV3.clientcontrol.OrphanDetector
@@ -63,11 +63,8 @@ class LoadSettingsRunner(
             load(client, SettingsIdentifiers.STATE) { cfg, _ ->
                 runningConfiguration.applyHot(cfg)
             }
-        } catch (e: Exception) {
-            aapsLogger.error(LTag.NSCLIENT, "LoadSettingsWorker failed", e)
-            nsClientRepository.addLog("◄ ERROR SETTINGS", e.message ?: e.toString())
-            nsClientV3Plugin.lastOperationError = e.message
-            return WorkOutcome.Failure(e.message ?: "error")
+        } catch (error: Exception) {
+            return nsClientV3Plugin.loadFailure("Settings", error, aapsLogger, nsClientRepository)
         }
         nsClientV3Plugin.lastOperationError = null
         return WorkOutcome.Success

@@ -54,6 +54,7 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 // Registers itself: @ViewModelKey infers the key from the class. No graph entry, and deliberately
@@ -105,6 +106,8 @@ class InsulinManagementViewModel(
     // double-tap on Activate can't launch two concurrent prepares.
     // Kotlin's atomics rather than java.util.concurrent: same compare-and-set, available on every target.
     private val activating = AtomicBoolean(false)
+    private data class Activation(val id: Long, val insulin: ICfg)
+    private val pendingActivation = AtomicReference<Activation?>(null)
 
     init {
         lastAppliedConfig = preferences.get(StringNonKey.InsulinConfiguration)
@@ -489,15 +492,23 @@ class InsulinManagementViewModel(
      * [commit] applies it. appScope: the round-trip can outlive the screen.
      */
     fun prepareActivation() {
+        if (hasUnsavedChanges()) {
+            showSnackbar(rh.gs(UiStrings.apex9_insulin_save_first))
+            return
+        }
+        val state = uiState.value
+        val iCfg = state.insulins.getOrNull(state.currentCardIndex) ?: return
         // Ignore re-taps while a prepare is already in flight (the round-trip can take a moment on a client).
         if (!activating.compareAndSet(false, true)) return
+        pendingActivation.store(null)
         appScope.launch {
             try {
-                val state = uiState.value
-                val iCfg = state.insulins.getOrNull(state.currentCardIndex) ?: return@launch
                 val label = rh.gs(CoreUiStrings.activate_insulin)
                 when (val prepared = batchExecutor.prepare(listOf(BatchAction.InsulinActivate(iCfg)), Sources.Insulin, label)) {
-                    is ActionProgress.Prepared -> _sideEffect.emit(SideEffect.ShowConfirmation(prepared.id, prepared.lines))
+                    is ActionProgress.Prepared -> {
+                        pendingActivation.store(Activation(prepared.id, iCfg))
+                        _sideEffect.emit(SideEffect.ShowConfirmation(prepared.id, prepared.lines))
+                    }
                     // Offline block (and a master-local failure, e.g. no active profile) surface here; a client round-trip
                     // failure already showed on the app-level modal, with the master's own text.
                     is ActionProgress.Rejected ->
@@ -512,19 +523,38 @@ class InsulinManagementViewModel(
         }
     }
 
-    /** Confirm the master's prepared activation: apply it exactly once. On Applied: confirm + refresh (client chip follows sync-back). */
-    fun commit(bolusId: Long) {
-        appScope.launch {
-            val result = batchExecutor.commit(bolusId, Sources.Insulin, rh.gs(CoreUiStrings.activate_insulin))
-            when {
-                result is ActionProgress.Applied                                                 -> {
-                    showSnackbar(rh.gs(UiStrings.insulin_activation_applied), EventShowSnackbar.Type.Info)
-                    refreshData()
-                }
+    fun dismissActivation(id: Long) {
+        val ticket = pendingActivation.load() ?: return
+        if (ticket.id == id) pendingActivation.compareAndSet(ticket, null)
+    }
 
-                result is ActionProgress.Rejected && (result.reason.isNotDeliveryError()) -> showSnackbar(rh.gs(result.reason.failText()))
-                // A client's app-level modal has shown the master's own text already.
-                result is ActionProgress.Rejected && !config.AAPSCLIENT                          -> result.detail?.let { showSnackbar(it) }
+    /** Only the card and the confirmation the user saw may be committed. */
+    fun commit(bolusId: Long) {
+        val ticket = pendingActivation.load() ?: return
+        if (ticket.id != bolusId || !pendingActivation.compareAndSet(ticket, null)) return
+        val state = uiState.value
+        if (hasUnsavedChanges() || state.insulins.getOrNull(state.currentCardIndex) != ticket.insulin) {
+            showSnackbar(rh.gs(UiStrings.insulin_edit_target_gone))
+            return
+        }
+        if (!activating.compareAndSet(false, true)) return
+        appScope.launch {
+            try {
+                val result = batchExecutor.commit(bolusId, Sources.Insulin, rh.gs(CoreUiStrings.activate_insulin))
+                when {
+                    result is ActionProgress.Applied -> {
+                        showSnackbar(rh.gs(UiStrings.insulin_activation_applied), EventShowSnackbar.Type.Info)
+                        val current = uiState.value
+                        if (!hasUnsavedChanges() && current.insulins.getOrNull(current.currentCardIndex) == ticket.insulin)
+                            _sideEffect.emit(SideEffect.NavigateBack)
+                        else refreshData()
+                    }
+
+                    result is ActionProgress.Rejected && result.reason.isNotDeliveryError() -> showSnackbar(rh.gs(result.reason.failText()))
+                    result is ActionProgress.Rejected && !config.AAPSCLIENT -> showSnackbar(result.detail ?: rh.gs(CoreUiStrings.insulin_activation_failed))
+                }
+            } finally {
+                activating.store(false)
             }
         }
     }

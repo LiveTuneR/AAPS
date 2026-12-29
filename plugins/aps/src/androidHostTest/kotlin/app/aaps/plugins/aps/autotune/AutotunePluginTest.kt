@@ -1,12 +1,18 @@
 package app.aaps.plugins.aps.autotune
 
+import app.aaps.core.data.model.ActiveSceneState
 import app.aaps.core.data.model.BS
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.data.model.ICfg
+import app.aaps.core.data.model.Scene
+import app.aaps.core.data.model.data.Block
+import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.logging.UserEntryLogger
+import app.aaps.core.interfaces.scenes.ActiveSceneSync
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.StringKey
+import app.aaps.core.objects.profile.ProfileSealed
 import app.aaps.plugins.aps.R
 import app.aaps.plugins.aps.autotune.data.ATProfile
 import app.aaps.plugins.aps.autotune.keys.AutotuneStringKey
@@ -40,6 +46,7 @@ class AutotunePluginTest : TestBaseWithProfile() {
     @Mock lateinit var autotuneCore: AutotuneCore
     @Mock lateinit var uel: UserEntryLogger
     @Mock lateinit var loop: Loop
+    @Mock lateinit var activeSceneSync: ActiveSceneSync
     private lateinit var autotunePlugin: AutotunePlugin
 
     /** Distinct from [someICfg] (peak 60) so tests can tell which of the two sources was used. */
@@ -70,7 +77,8 @@ class AutotunePluginTest : TestBaseWithProfile() {
             loop = loop,
             profileStoreProvider = { profileStoreProvider() },
             atProfileProvider = atProfileProvider,
-            notificationManager = mock()
+            notificationManager = mock(),
+            activeSceneSync = activeSceneSync
         )
         runBlocking {
             whenever(profileFunction.getProfile()).thenReturn(effectiveProfile)
@@ -80,6 +88,33 @@ class AutotunePluginTest : TestBaseWithProfile() {
         whenever(rh.gs(R.string.autotune_tunedprofile_name)).thenReturn("Tuned")
         whenever(rh.gs(R.string.autotune_error_more_days)).thenReturn("Not enough days")
         whenever(rh.gs(app.aaps.core.ui.R.string.profile_switch_no_insulin)).thenReturn("No insulin in use")
+    }
+
+    @Test fun anInvalidSourceCannotReachPreparationOrAutoSwitch(): Unit = runBlocking {
+        val source = effectiveProfileSwitch.copy(basalBlocks = listOf(Block(T.hours(24).msecs(), 0.0)))
+        val invalid = ProfileSealed.EPS(source, activePlugin)
+        whenever(profileFunction.getProfile()).thenReturn(invalid)
+        whenever(rh.gs(R.string.autotune_profile_invalid)).thenReturn("Invalid input profile")
+        whenever(rh.gs(R.string.autotune_error)).thenReturn("Generic error")
+        autotunePlugin.aapsAutotune(1, true, "", BooleanArray(7) { true })
+        assertThat(autotunePlugin.result).isEqualTo("Invalid input profile")
+        assertThat(autotunePlugin.tunedProfile).isNull()
+        assertThat(autotunePlugin.lastRunSuccess).isFalse()
+        assertThat(autotunePlugin.calculationRunning).isFalse()
+        verify(autotuneFS, never()).deleteAutotuneFiles()
+        verify(autotunePrep, never()).categorize(any())
+        verify(autotuneCore, never()).tuneAllTheThings(any(), any(), any())
+        verify(profileFunction, never()).createProfileSwitch(
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+        )
+    }
+
+    @Test fun aRunTakesASingleActiveProfileSnapshot() = runBlocking {
+        whenever(profileFunction.getProfile()).thenReturn(effectiveProfile, null)
+        autotunePlugin.aapsAutotune(1, false, "", noDays)
+        verify(profileFunction).getProfile()
+        assertThat(autotunePlugin.result).isEqualTo("Not enough days")
+        assertThat(autotunePlugin.calculationRunning).isFalse()
     }
 
     /** The peak autotune actually ran with, read back out of the oref0 settings it exported. */
@@ -92,6 +127,17 @@ class AutotunePluginTest : TestBaseWithProfile() {
     // A profile taken from the store is a ProfileSealed.Pure, whose iCfg is always null — insulin lives on the
     // switch, not on the stored profile. Tuning a named profile is the normal case, so falling back to the insulin
     // in force is what keeps it working at all.
+    @Test fun failureDoesNotBlockTheNextRun() = runBlocking {
+        whenever(profileFunction.getProfile()).thenThrow(IllegalStateException("profile unavailable")).thenReturn(effectiveProfile)
+        whenever(profileFunction.getRunningOrRequestedICfg()).thenReturn(inForceICfg)
+        val failure = runCatching { autotunePlugin.aapsAutotune(1, false, TESTPROFILENAME, noDays) }
+        assertThat(failure.exceptionOrNull()).isInstanceOf(IllegalStateException::class.java)
+        assertThat(autotunePlugin.calculationRunning).isFalse()
+        autotunePlugin.aapsAutotune(1, false, TESTPROFILENAME, noDays)
+        assertThat(exportedPeak()).isEqualTo(inForceICfg.peak)
+        assertThat(autotunePlugin.calculationRunning).isFalse()
+    }
+
     @Test fun `tuning a stored profile falls back to the insulin in force`() = runBlocking {
         whenever(profileFunction.getRunningOrRequestedICfg()).thenReturn(inForceICfg)
 
@@ -186,6 +232,43 @@ class AutotunePluginTest : TestBaseWithProfile() {
 
         assertThat(autotunePlugin.result).isEqualTo("The pump cannot take it")
         assertThat(autotunePlugin.updateButtonVisibility).isEqualTo(AutotunePlugin.UPDATE_BUTTON_SHOWN)
+    }
+
+    // A running scene owns the profile until it ends: the tuned profile is stored, the switch is not written, and the
+    // button stays so it can be applied after the scene.
+    @Test fun `auto switch waits while a scene runs`() = runBlocking {
+        whenever(profileFunction.getRunningOrRequestedICfg()).thenReturn(inForceICfg)
+        // Built before whenever(): reading dateUtil, a mock, inside it would be a stubbing inside a stubbing
+        val sport = ActiveSceneState(scene = Scene(id = "s1", name = "Sport"), activatedAt = dateUtil.now(), durationMs = T.hours(1).msecs())
+        whenever(activeSceneSync.getActiveState()).thenReturn(sport)
+        // The shared stubs format a template asked as gs(Int)
+        whenever(rh.gs(app.aaps.core.ui.R.string.scene_running_refuses_change)).thenReturn("Scene %1\$s is running")
+
+        runOneTunedDay(autoSwitch = true)
+
+        verify(profileFunction, never()).createProfileSwitch(
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+        )
+        assertThat(autotunePlugin.result).isEqualTo("Scene Sport is running")
+        assertThat(autotunePlugin.updateButtonVisibility).isEqualTo(AutotunePlugin.UPDATE_BUTTON_SHOWN)
+    }
+
+    @Test fun anUndefinedTuneCannotBeExportedOrSwitched(): Unit = runBlocking {
+        val history = arrayListOf(BS(timestamp = 0, amount = 1.0, type = BS.Type.NORMAL, iCfg = someICfg))
+        whenever(autotuneIob.boluses).thenReturn(history)
+        whenever(autotunePrep.categorize(any())).thenReturn(mock())
+        whenever(autotuneCore.tuneAllTheThings(any(), any(), any())).thenReturn(null)
+        whenever(rh.gs(R.string.autotune_error)).thenReturn("Autotune error")
+        autotunePlugin.aapsAutotune(1, true, "", BooleanArray(7) { true })
+        verify(autotuneCore).tuneAllTheThings(any(), any(), any())
+        assertThat(autotunePlugin.result).isEqualTo("Autotune error")
+        assertThat(autotunePlugin.lastRunSuccess).isFalse()
+        assertThat(autotunePlugin.calculationRunning).isFalse()
+        assertThat(autotunePlugin.tunedProfile).isNull()
+        verify(autotuneFS, never()).exportTunedProfile(any())
+        verify(profileFunction, never()).createProfileSwitch(
+            anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+        )
     }
 
     // A day with no glucose values gives no prepared data. The run must end with an error, as for a day with no

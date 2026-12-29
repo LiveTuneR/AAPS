@@ -26,6 +26,7 @@ import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.events.EventRefreshOverview
 import app.aaps.core.interfaces.source.BgSource
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
+import app.aaps.core.keys.interfaces.LongNonPreferenceKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.keys.interfaces.TextRef
 import app.aaps.core.objects.workflow.LoggingWorker
@@ -41,7 +42,16 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.IntKey
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+
+// Local notification state only. It must not be restored on a different phone or synced.
+internal enum class AidexStatusKey(override val key: String) : LongNonPreferenceKey {
+    PendingFaultTime("aidex_pending_fault_time");
+
+    override val defaultValue = 0L
+    override val exportable = false
+}
 
 @ContributesIntoMap(AppScope::class, binding = binding<PluginBase>())
 @IntKey(450)
@@ -65,22 +75,63 @@ class AidexPlugin(
         .pluginName(TextRef.AndroidRes(R.string.aidex))
         .preferencesVisibleInSimpleMode(false)
         .description(TextRef.AndroidRes(R.string.description_source_aidex)),
-    ownPreferences = emptyList(),
+    ownPreferences = AidexStatusKey.entries,
     aapsLogger, rh, preferences, config, notificationManager
 ), BgSource {
 
+    // Keep an outstanding warning across a process restart, even if the first input is history.
+    // Never use this time for glucose storage or for the age of the current CGM reading.
+    private var storedFaultTime = preferences.get(AidexStatusKey.PendingFaultTime).coerceIn(0L, System.currentTimeMillis())
+    private var lastStatusTime = storedFaultTime
     @Volatile
-    private var _hasSensorError = false
+    private var _hasSensorError = lastStatusTime > 0L
 
     // Per-condition "already-notified" latches: prevent re-posting the same notification on every
     // BG event while the underlying sensor flag stays true. Reset when the flag clears.
-    private var sensorExpiredNotified = false
-    private var sensorErrorNotified = false
-    private var sensorStablingNotified = false
-    private var replaceSensorNotified = false
-    private var signalLostNotified = false
+    private val notified = mutableSetOf<NotificationId>()
 
     override fun hasSensorError(): Boolean = _hasSensorError
+
+    // Lumi sends both the live point and older gap fills on this channel. A late successful
+    // write must not dismiss a more recent fault. Keep status updates and notification latches
+    // together, without holding this lock during database IO.
+    private var cleanNotifications = false
+    private data class DisplayPoint(val timestamp: Long, val value: Double, val trend: TrendArrow)
+    @Volatile private var lastDisplayed: DisplayPoint? = null
+
+    @Synchronized
+    private fun updateSensorStatus(
+        time: Long, expired: Boolean = false, error: Boolean = false, stabilizing: Boolean = false,
+        replace: Boolean = false, lost: Boolean = false
+    ) {
+        val fault = expired || error || stabilizing || replace || lost
+        val older = time < lastStatusTime
+        if (older && !fault) return
+        lastStatusTime = maxOf(time, lastStatusTime)
+        // The first good reading (including after a process restart) clears stale system
+        // notifications. Do not lock the notification manager five times for each normal minute.
+        if (!fault && cleanNotifications) return
+        if (fault) lastDisplayed = null
+        cleanNotifications = false
+        _hasSensorError = fault
+        // Save the fault independently from the notification. A failed side effect must be retried
+        // on the next applicable event, not fail the whole chain of unrelated queued CGM readings.
+        val pending = if (fault) lastStatusTime else 0L
+        if (storedFaultTime != pending) {
+            try {
+                preferences.put(AidexStatusKey.PendingFaultTime, pending)
+                storedFaultTime = pending
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("aidex.statusStorageError")
+                aapsLogger.error(LTag.BGSOURCE, "AiDEX could not save sensor status", failure)
+            }
+        }
+        // A delayed warning can add a reason, but cannot clear any newer active one.
+        val complete = handleSensorNotifications(expired, error, stabilizing, replace, lost, preserveExisting = older)
+        cleanNotifications = !fault && complete && storedFaultTime == pending
+    }
 
 
     @AssistedInject
@@ -110,17 +161,21 @@ class AidexPlugin(
 
             if (!aidexPlugin.isEnabled()) return Result.success(workDataOf("Result" to "Plugin not enabled"))
             val timestamp = inputData.getLong(Intents.AIDEX_TIMESTAMP, 0)
-            val bgType = inputData.getString(Intents.AIDEX_BG_TYPE) ?: "mg/dl"
+            // Measure delayed input separately from the receiver. The delay can include queue time.
+            // These counters never determine admission, freshness, timestamps or the loop trigger.
+            val receivedAt = System.currentTimeMillis()
+            val delayed = timestamp > 0L && receivedAt - timestamp >= 60_000L
+            fun countDelayed(outcome: String) {
+                if (delayed) app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("aidex.ageAtLeast60s.$outcome")
+            }
+            val bgType = inputData.getString(Intents.AIDEX_BG_TYPE)?.trim()?.lowercase()
             val bgValue = inputData.getDouble(Intents.AIDEX_BG_VALUE, 0.0)
             val bgSlopeName = inputData.getString(Intents.AIDEX_BG_SLOPE_NAME)
-            val transmitterSN = inputData.getString(Intents.AIDEX_TRANSMITTER_SN)
-            val sensorId = inputData.getString(Intents.AIDEX_SENSOR_ID)
-
-            aapsLogger.debug(LTag.BGSOURCE, "Received Aidex data [timestamp=$timestamp, bgType=$bgType, bgValue=$bgValue]")
-            if (transmitterSN != null) aapsLogger.debug(LTag.BGSOURCE, "transmitterSerialNumber: $transmitterSN")
-            if (sensorId != null) aapsLogger.debug(LTag.BGSOURCE, "sensorId: $sensorId")
-
-            val bgValueTarget = if (bgType == "mg/dl") bgValue else bgValue * Constants.MMOLL_TO_MGDL
+            val bgValueTarget = when (bgType) {
+                "mg/dl"  -> bgValue
+                "mmol/l" -> bgValue * Constants.MMOLL_TO_MGDL
+                else     -> Double.NaN
+            }
 
             val sensorExpired = inputData.getBoolean(Intents.AIDEX_SENSOR_EXPIRED, false)
             val sensorError = inputData.getBoolean(Intents.EXTRA_SENSOR_ERROR, false)
@@ -128,13 +183,13 @@ class AidexPlugin(
             val replaceSensor = inputData.getBoolean(Intents.EXTRA_REPLACE_SENSOR, false)
             val signalLost = inputData.getBoolean(Intents.EXTRA_SIGNAL_LOST, false)
 
-            aidexPlugin.handleSensorNotifications(sensorExpired, sensorError, sensorStabling, replaceSensor, signalLost)
-
-            aidexPlugin._hasSensorError = sensorExpired || sensorError || replaceSensor || signalLost || sensorStabling
-
-            aapsLogger.debug(LTag.BGSOURCE, "Received Aidex broadcast [time=$timestamp, bgType=$bgType, value=$bgValue, targetValue=$bgValueTarget]")
-
-            val isValidValue = bgValueTarget > 0 && !aidexPlugin._hasSensorError
+            // Same millisecond clock as the sender. Never reinterpret seconds as milliseconds
+            // or promote an old point to "now". Status-only faults still reach notifications.
+            val validTime = timestamp in 946_684_800_000L..receivedAt
+            val fault = sensorExpired || sensorError || replaceSensor || signalLost || sensorStabling
+            if (fault) aidexPlugin.updateSensorStatus(if (validTime) timestamp else receivedAt,
+                sensorExpired, sensorError, sensorStabling, replaceSensor, signalLost)
+            val isValidValue = validTime && bgValueTarget.isFinite() && bgValueTarget > 0 && !fault
 
             if (isValidValue) {
                 val glucoseValues = mutableListOf<GV>()
@@ -146,14 +201,47 @@ class AidexPlugin(
                     trendArrow = TrendArrow.fromString(bgSlopeName),
                     sourceSensor = SourceSensor.AIDEX
                 )
+                val point = DisplayPoint(timestamp, bgValueTarget, glucoseValues.single().trendArrow)
+                var persisted = false
                 try {
-                    persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues, emptyList(), null)
-                    rxBus.send(EventRefreshOverview("AidexPlugin"))
+                    val result = persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues, emptyList(), null)
+                    persisted = true
+                    aidexPlugin.updateSensorStatus(timestamp)
+                    if (delayed) countDelayed(when {
+                        result.inserted.isNotEmpty() -> "inserted"
+                        result.updated.isNotEmpty()  -> "updated"
+                        else                         -> "unchanged"
+                    })
+                    // Skip only redundant display work. Persistence, sensor status, and the CGM
+                    // transaction that drives the loop always run first, even for identical broadcasts.
+                    val latest = aidexPlugin.lastDisplayed
+                    val changesDisplay = latest == null || (point.timestamp >= latest.timestamp && point != latest)
+                    if (result.inserted.isNotEmpty() || result.updated.isNotEmpty() || changesDisplay) {
+                        try {
+                            rxBus.send(EventRefreshOverview("AidexPlugin"))
+                            // Lumi sends the current reading before filling older gaps. A change to history
+                            // still redraws the graph but must not evict the current display watermark.
+                            if (changesDisplay) aidexPlugin.lastDisplayed = point
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            // This row is already committed. A failed display event must not mark the
+                            // WorkManager chain failed and lose subsequent, independently valid readings.
+                            aidexPlugin.lastDisplayed = null
+                            app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("aidex.displayError")
+                            aapsLogger.error(LTag.BGSOURCE, "AiDEX overview refresh failed after storage", e)
+                        }
+                    } else app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("aidex.duplicateDisplaySkipped")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (e: Exception) {
-                    ret = Result.failure(workDataOf("Error" to e.toString()))
+                    countDelayed(if (persisted) "afterWriteError" else "storageError")
+                    aapsLogger.error(LTag.BGSOURCE, "AiDEX input failed, persisted=$persisted", e)
+                    ret = Result.failure(workDataOf("Error" to if (persisted) "AiDEX status" else "AiDEX storage"))
                 }
             } else {
-                aapsLogger.warn(LTag.BGSOURCE, "Invalid glucose value ignored: value=$bgValue, hasError=${aidexPlugin._hasSensorError}")
+                countDelayed("invalid")
+                aapsLogger.warn(LTag.BGSOURCE, "Ignored AiDEX sample: validTime=$validTime, knownUnits=${bgValueTarget.isFinite()}, fault=$fault")
             }
 
             return ret
@@ -166,86 +254,35 @@ class AidexPlugin(
         sensorError: Boolean,
         sensorStabling: Boolean,
         replaceSensor: Boolean,
-        signalLost: Boolean
-    ) {
-        if (sensorExpired) {
-            aapsLogger.warn(LTag.BGSOURCE, "Sensor expired detected!")
-            if (!sensorExpiredNotified) {
-                sensorExpiredNotified = true
-                notificationManager.post(
-                    id = NotificationId.AIDEX_SENSOR_EXPIRED,
-                    textRef = TextRef.AndroidRes(R.string.aidex_sensor_expired),
-                    level = NotificationLevel.IMPORTANT,
-                    validMinutes = 60
-                )
+        signalLost: Boolean,
+        preserveExisting: Boolean = false
+    ): Boolean {
+        var complete = true
+        fun report(active: Boolean, id: NotificationId, message: Int, level: NotificationLevel, minutes: Int) {
+            if ((active && id in notified) || (!active && preserveExisting)) return
+            try {
+                if (active) {
+                    aapsLogger.warn(LTag.BGSOURCE, "AiDEX sensor status: $id")
+                    notificationManager.post(id = id, textRef = TextRef.AndroidRes(message), level = level, validMinutes = minutes)
+                    notified.add(id)
+                } else {
+                    // Even if dismiss fails, a subsequent recurrence must still be able to alert.
+                    notified.remove(id)
+                    notificationManager.dismiss(id)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                complete = false
+                app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("aidex.notificationError")
+                aapsLogger.error(LTag.BGSOURCE, "AiDEX notification failed for $id, active=$active", failure)
             }
-        } else {
-            sensorExpiredNotified = false
-            notificationManager.dismiss(NotificationId.AIDEX_SENSOR_EXPIRED)
         }
-
-        if (replaceSensor) {
-            aapsLogger.warn(LTag.BGSOURCE, "Sensor replacement required!")
-            if (!replaceSensorNotified) {
-                replaceSensorNotified = true
-                notificationManager.post(
-                    id = NotificationId.AIDEX_REPLACE_SENSOR,
-                    textRef = TextRef.AndroidRes(R.string.aidex_sensor_replace),
-                    level = NotificationLevel.NORMAL,
-                    validMinutes = 120
-                )
-            }
-        } else {
-            replaceSensorNotified = false
-            notificationManager.dismiss(NotificationId.AIDEX_REPLACE_SENSOR)
-        }
-
-        if (sensorError) {
-            aapsLogger.error(LTag.BGSOURCE, "Sensor error detected!")
-            if (!sensorErrorNotified) {
-                sensorErrorNotified = true
-                notificationManager.post(
-                    id = NotificationId.AIDEX_SENSOR_ERROR,
-                    textRef = TextRef.AndroidRes(R.string.aidex_sensor_error),
-                    level = NotificationLevel.IMPORTANT,
-                    validMinutes = 60
-                )
-            }
-        } else {
-            sensorErrorNotified = false
-            notificationManager.dismiss(NotificationId.AIDEX_SENSOR_ERROR)
-        }
-
-        if (sensorStabling) {
-            aapsLogger.error(LTag.BGSOURCE, "Sensor is not stable detected!")
-            if (!sensorStablingNotified) {
-                sensorStablingNotified = true
-                notificationManager.post(
-                    id = NotificationId.AIDEX_SENSOR_STABILIZING,
-                    textRef = TextRef.AndroidRes(R.string.aidex_sensor_stabilizing),
-                    level = NotificationLevel.NORMAL,
-                    validMinutes = 60
-                )
-            }
-        } else {
-            sensorStablingNotified = false
-            notificationManager.dismiss(NotificationId.AIDEX_SENSOR_STABILIZING)
-        }
-
-        if (signalLost) {
-            aapsLogger.warn(LTag.BGSOURCE, "Signal lost detected!")
-            if (!signalLostNotified) {
-                signalLostNotified = true
-                notificationManager.post(
-                    id = NotificationId.AIDEX_SIGNAL_LOST,
-                    textRef = TextRef.AndroidRes(R.string.aidex_signal_lost),
-                    level = NotificationLevel.NORMAL,
-                    validMinutes = 30
-                )
-            }
-        } else {
-            signalLostNotified = false
-            notificationManager.dismiss(NotificationId.AIDEX_SIGNAL_LOST)
-        }
+        report(sensorExpired, NotificationId.AIDEX_SENSOR_EXPIRED, R.string.aidex_sensor_expired, NotificationLevel.IMPORTANT, 60)
+        report(replaceSensor, NotificationId.AIDEX_REPLACE_SENSOR, R.string.aidex_sensor_replace, NotificationLevel.NORMAL, 120)
+        report(sensorError, NotificationId.AIDEX_SENSOR_ERROR, R.string.aidex_sensor_error, NotificationLevel.IMPORTANT, 60)
+        report(sensorStabling, NotificationId.AIDEX_SENSOR_STABILIZING, R.string.aidex_sensor_stabilizing, NotificationLevel.NORMAL, 60)
+        report(signalLost, NotificationId.AIDEX_SIGNAL_LOST, R.string.aidex_signal_lost, NotificationLevel.NORMAL, 30)
+        return complete
     }
 }

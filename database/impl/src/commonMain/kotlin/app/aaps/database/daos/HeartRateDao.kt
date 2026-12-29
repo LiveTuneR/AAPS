@@ -20,10 +20,10 @@ internal interface HeartRateDao : TraceableDao<HeartRate> {
     @Query("DELETE FROM $TABLE_HEART_RATE WHERE referenceId IS NOT NULL")
     override suspend fun deleteTrackedChanges(): Int
 
-    @Query("SELECT * FROM $TABLE_HEART_RATE WHERE timestamp >= :timestamp ORDER BY timestamp")
+    @Query("SELECT * FROM $TABLE_HEART_RATE WHERE isValid = 1 AND referenceId IS NULL AND timestamp >= :timestamp ORDER BY timestamp")
     suspend fun getFromTime(timestamp: Long): List<HeartRate>
 
-    @Query("SELECT * FROM $TABLE_HEART_RATE WHERE timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp")
+    @Query("SELECT * FROM $TABLE_HEART_RATE WHERE isValid = 1 AND referenceId IS NULL AND timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp")
     suspend fun getFromTimeToTime(startMillis: Long, endMillis: Long): List<HeartRate>
 
     @Query("SELECT * FROM $TABLE_HEART_RATE WHERE timestamp > :since AND timestamp <= :until LIMIT :limit OFFSET :offset")

@@ -167,16 +167,17 @@ private fun BolusProgressSection(
     onStop: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    // Title
-    Text(
-        text = stringResource(CoreUiStrings.goingtodeliver, state.insulin),
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.fillMaxWidth()
-    )
-
-    Spacer(modifier = Modifier.height(AapsSpacing.large))
+    // The requested amount is not a statement of what was delivered.
+    if (!state.endedEarly) {
+        Text(
+            text = stringResource(CoreUiStrings.goingtodeliver, state.insulin),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+        Spacer(modifier = Modifier.height(AapsSpacing.large))
+    }
 
     // Status text — hidden when stalled: a present-tense "Delivering …" line would contradict the
     // "connection lost / status unknown" message and read as if delivery were still being tracked.
@@ -200,7 +201,7 @@ private fun BolusProgressSection(
 
     // Progress bar — hidden when stalled so a frozen (or still-animating indeterminate) bar isn't read
     // as live delivery; the last-known percent is no longer authoritative once the stream is lost.
-    if (!state.stalled) {
+    if (!state.stalled && (!state.endedEarly || state.percent > 0)) {
         if (state.percent > 0) {
             LinearProgressIndicator(
                 progress = { state.percent / 100f },
@@ -273,7 +274,7 @@ private fun BolusProgressSection(
         }
 
         // Stop button (delivery in progress)
-        state.percent < 100 -> {
+        state.percent < 100 && !state.endedEarly -> {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center

@@ -7,6 +7,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import app.aaps.core.data.format.NumberFormat
 import app.aaps.core.keys.interfaces.TextRef
@@ -57,6 +58,27 @@ class ValueInputDialogTest {
                 )
             }
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun longSummaryAtLargeScaleLeavesTheInputReachable() {
+        var saved: Double? = null
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.5f)
+            ) {
+                MaterialTheme {
+                    ValueInputDialog(currentValue = 2.0, valueRange = 0.0..10.0, label = "Test",
+                        summary = "A description that spans several lines. ".repeat(24),
+                        onValueConfirm = { saved = it }, onDismiss = {})
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed().performTextReplacement("7")
+        compose.onNodeWithText(okLabel).performClick()
+        assertThat(saved).isEqualTo(7.0)
     }
 
     @Test

@@ -1,6 +1,7 @@
 package app.aaps.ui.compose.overview
 
 import app.aaps.core.data.model.RM
+import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -104,6 +105,54 @@ class RunningModeSegmentsTest {
     @Test
     fun `no samples means no bands`() {
         assertEquals(emptyList(), mergeRunningModeSegments(emptyList(), end))
+    }
+
+    @Test
+    fun `a suspension from before the left edge stops on its expiry even with no records in the range`() = runTest {
+        val suspended = RM(timestamp = start - 60_000L, duration = 120_000L, mode = RM.Mode.SUSPENDED_BY_USER)
+        val resumed = RM(timestamp = 0, duration = 0, mode = RM.Mode.CLOSED_LOOP)
+        val calls = mutableListOf<Long>()
+        val bands = runningModeBands(start, end, emptyList()) { at ->
+            calls.add(at)
+            if (at < start + 60_000L) suspended else resumed
+        }
+        assertEquals(listOf(start, start + 60_000L), calls)
+        assertEquals(listOf(suspended.mode, resumed.mode), bands.map { it.mode })
+        assertEquals(start + 60_000L, bands.first().endTime)
+        assertEquals(end, bands.last().endTime)
+    }
+
+    @Test
+    fun `overlapping old modes resolve successively without painting gaps on a client`() = runTest {
+        val earlier = RM(timestamp = start - 120_000L, duration = 240_000L, mode = RM.Mode.CLOSED_LOOP_LGS)
+        val later = RM(timestamp = start - 60_000L, duration = 120_000L, mode = RM.Mode.SUSPENDED_BY_USER)
+        val next = RM(timestamp = start + HOUR, duration = 0L, mode = earlier.mode)
+        val bands = runningModeBands(start, end, listOf(next)) { at ->
+            when {
+                at < start + 60_000L -> later
+                at < start + 120_000L -> earlier
+                at < next.timestamp -> null
+                else -> next
+            }
+        }
+        assertEquals(listOf(later.mode, earlier.mode, next.mode), bands.map { it.mode })
+        assertEquals(start + 120_000L, bands[1].endTime)
+        assertEquals(next.timestamp, bands[2].startTime)
+    }
+
+    @Test
+    fun `a superseded expiry duplicate starts and the right edge do not cause extra database reads`() = runTest {
+        val first = RM(timestamp = start, duration = 3 * HOUR, mode = RM.Mode.SUSPENDED_BY_USER)
+        val second = RM(timestamp = start + HOUR, duration = 0, mode = RM.Mode.CLOSED_LOOP)
+        val calls = mutableListOf<Long>()
+        val bands = runningModeBands(start, end, listOf(second, first, second, first.copy(timestamp = end))) { at ->
+            calls.add(at)
+            if (at < second.timestamp) first else second
+        }
+        assertEquals(listOf(start, second.timestamp), calls)
+        assertEquals(2, bands.size)
+        assertEquals(end, bands.last().endTime)
+        assertEquals(emptyList(), runningModeBands(end, end, emptyList()) { error("empty") })
     }
 
     private companion object {

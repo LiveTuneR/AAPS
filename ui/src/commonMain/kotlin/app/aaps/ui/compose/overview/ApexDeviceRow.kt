@@ -11,7 +11,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.aaps.core.data.diagnostics.PumpDiagnosticState.Link
 import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.LocalDateUtil
 import app.aaps.core.ui.compose.StatusLevel
@@ -146,6 +147,8 @@ internal fun ApexDeviceRow(
     val now = remember(tick, bg.bgInfo?.timestamp, state, pumpTime) { date.now() }
     fun dateLabel(t: Long?) = t?.takeIf { it in 1..now }?.let { date.dateAndTimeString(it) }
     val info = sources.info
+    val pending by app.aaps.core.interfaces.queue.PumpCommandObservation.phone.state.collectAsStateWithLifecycle()
+    val waitingMs = remember(tick, pending) { pending?.started?.elapsedNow()?.inWholeMilliseconds }
     val scheme = MaterialTheme.colorScheme
     val colors = apexPalette()
     val cyan = colors.cyan
@@ -154,11 +157,20 @@ internal fun ApexDeviceRow(
     val amber = colors.amber
     val unknown = stringResource(UiStrings.apex_device_unknown)
     val shortUnknown = stringResource(CoreUiStrings.value_unavailable_short)
-    val link = stringResource(when (info.pumpConnected) {
-        true -> UiStrings.apex_device_connected
-        false -> UiStrings.apex_device_disconnected
+    val link = stringResource(when (info.pumpLink) {
+        Link.READY -> UiStrings.apex_device_connected
+        Link.DISCONNECTED -> UiStrings.apex_device_disconnected
+        Link.CONNECTING -> UiStrings.driver_status_connecting
+        Link.HANDSHAKING -> UiStrings.apex_device_checking
+        Link.BACKOFF -> UiStrings.apex_device_backoff
+        Link.INCOMPATIBLE -> UiStrings.apex_device_incompatible
+        Link.STOPPED -> UiStrings.apex_device_stopped
         null -> UiStrings.apex_device_unknown
     })
+    val linkFault = when (info.pumpLink) {
+        Link.STOPPED, Link.INCOMPATIBLE, Link.BACKOFF, Link.DISCONNECTED -> true
+        else -> false
+    }
     val site = state.cannulaStatus
     val sensor = state.sensorStatus
     val reservoir = state.insulinStatus
@@ -166,7 +178,7 @@ internal fun ApexDeviceRow(
     val bgAt = bg.bgInfo?.timestamp?.takeIf { it in 1..now }
     val stale = bg.bgInfo?.isOutdated == true
     val pumpWarnings = deviceWarnings(reservoir) + deviceWarnings(battery) +
-        listOfNotNull(link.takeIf { info.pumpConnected == false })
+        listOfNotNull(link.takeIf { linkFault })
     val siteWarnings = deviceWarnings(site)
     val sensorWarnings = deviceWarnings(sensor) + listOfNotNull(
         sources.glucoseWarning?.takeIf { it.isNotBlank() },
@@ -186,7 +198,7 @@ internal fun ApexDeviceRow(
         DeviceSummary(
             stringResource(UiStrings.apex_device_pump), link,
             listOfNotNull(reservoir?.level, battery?.level).joinToString(" / ").ifBlank { shortUnknown },
-            cyan, pumpWarnings, info.pumpConnected == false || reservoir.isCritical() || battery.isCritical(), pumpInfo
+            cyan, pumpWarnings, linkFault || reservoir.isCritical() || battery.isCritical(), pumpInfo
         ),
         DeviceSummary(
             stringResource(UiStrings.apex_device_site), site.deviceAge(now, unknown),
@@ -228,8 +240,8 @@ internal fun ApexDeviceRow(
             stringResource(UiStrings.apex8_mode) to mode,
             stringResource(UiStrings.apex8_algorithm) to sources.algorithm
         ), onMode),
-        MiniStatus(stringResource(UiStrings.apex_device_sync), info.syncAgo ?: shortUnknown, Icons.Default.CloudQueue,
-            if (info.pumpConnected == false) scheme.error else cyan, listOf(
+        MiniStatus(stringResource(UiStrings.apex_device_sync), info.syncAgo ?: shortUnknown, Icons.Default.History,
+            if (linkFault) scheme.error else cyan, listOf(
                 stringResource(UiStrings.apex_device_sync_detail) to info.syncAgo
             ) + pumpInfo),
         MiniStatus(stringResource(UiStrings.apex_device_profile), info.profilePercent ?: shortUnknown, Icons.Default.Person, violet, listOf(
@@ -245,6 +257,14 @@ internal fun ApexDeviceRow(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth.value / scale
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (waitingMs != null && waitingMs >= 120_000L) {
+                Text(stringResource(UiStrings.apex_command_waiting, apexElapsed(waitingMs)),
+                    color = amber, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("apex-command-wait"))
+            }
+            if (info.loopDelayed && !stale && bgAt != null) {
+                Text(stringResource(UiStrings.apex_loop_delayed), color = scheme.error,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.testTag("apex-loop-delay"))
+            }
             val perRow = if (width < 286) 1 else 3
             devices.chunked(perRow).forEachIndexed { row, entries ->
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

@@ -11,6 +11,7 @@ import app.aaps.core.interfaces.aps.MealData
 import app.aaps.core.interfaces.aps.OapsProfile
 import app.aaps.core.interfaces.aps.Predictions
 import app.aaps.core.interfaces.aps.RT
+import app.aaps.core.interfaces.aps.SmbObservation
 import app.aaps.core.interfaces.aps.SmbIntervalGate
 import app.aaps.core.interfaces.profile.ProfileUtil
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
@@ -226,6 +227,7 @@ class DetermineBasalSMB(
             algorithm = APSResult.Algorithm.SMB,
             runningDynamicIsf = dynIsfMode,
             timestamp = currentTime,
+            smbAllowed = false, // a run that ends early gives no SMB
             consoleLog = consoleLog,
             consoleError = consoleError
         )
@@ -449,6 +451,7 @@ class DetermineBasalSMB(
             insulinReq = 0.0,
             deliverAt = deliverAt, // The time at which the microbolus should be delivered
             sensitivityRatio = sensitivityRatio, // autosens ratio (fraction of normal basal)
+            smbAllowed = false, // decided below, a run that ends before that gives no SMB
             consoleLog = consoleLog,
             consoleError = consoleError,
             // Null, not 0.0, when this run used no variable sensitivity, so the stored result says that
@@ -896,6 +899,7 @@ class DetermineBasalSMB(
             minPredBG = min(minPredBG, maxCOBPredBG)
         }
 
+        rT.smbObservation = SmbObservation(minPredBG, minGuardBG, enableSMB)
         rT.COB = meal_data.mealCOB
         rT.IOB = iob_data.iob
         rT.reason.append(
@@ -953,15 +957,19 @@ class DetermineBasalSMB(
         }
 
         if (enableSMB && minGuardBG < threshold) {
+            rT.smbObservation = rT.smbObservation?.copy(preventedByForecast = true)
             consoleError.add("minGuardBG ${convert_bg(minGuardBG)} projected below ${convert_bg(threshold)} - disabling SMB")
             //rT.reason += "minGuardBG "+minGuardBG+"<"+threshold+": SMB disabled; ";
             enableSMB = false
         }
         if (maxDelta > 0.20 * bg) {
+            rT.smbObservation = rT.smbObservation?.copy(excessiveDelta = true)
             consoleError.add("maxDelta ${convert_bg(maxDelta)} > 20% of BG ${convert_bg(bg)} - disabling SMB")
             rT.reason.append("maxDelta " + convert_bg(maxDelta) + " > 20% of BG " + convert_bg(bg) + ": SMB disabled; ")
             enableSMB = false
         }
+        // Only shown (see RT.smbAllowed). The same conditions as for the SMB itself below.
+        rT.smbAllowed = enableSMB && bg > threshold
 
         consoleError.add("BG projected to remain above ${convert_bg(min_bg)} for $minutesAboveMinBG minutes")
         if (minutesAboveThreshold < 240 || minutesAboveMinBG < 60) {
@@ -1129,6 +1137,7 @@ class DetermineBasalSMB(
             rT.reason.append("Eventual BG " + convert_bg(eventualBG) + " >= " + convert_bg(max_bg) + ", ")
         }
         if (iob_data.iob > max_iob) {
+            rT.smbObservation = rT.smbObservation?.copy(iobBlocked = true)
             rT.reason.append("IOB ${round(iob_data.iob, 2)} > max_iob $max_iob")
             if (currenttemp.duration > 15 && (round_basal(basal) == round_basal(currenttemp.rate))) {
                 rT.reason.append(", temp ${currenttemp.rate} ~ req ${round(basal, 2).withoutZeros()}U/hr. ")
@@ -1145,6 +1154,7 @@ class DetermineBasalSMB(
                 else round((min(minPredBG, eventualBG) - target_bg) / sens, 2)
             // if that would put us over max_iob, then reduce accordingly
             if (insulinReq > max_iob - iob_data.iob) {
+                rT.smbObservation = rT.smbObservation?.copy(iobLimited = true)
                 rT.reason.append("max_iob $max_iob, ")
                 insulinReq = max_iob - iob_data.iob
             }
@@ -1172,6 +1182,7 @@ class DetermineBasalSMB(
                 // bolus 1/2 the insulinReq, up to maxBolus, rounding down to nearest bolus increment
                 val roundSMBTo = 1 / profile.bolus_increment
                 val microBolus = floor(min(insulinReq / 2, maxBolus) * roundSMBTo) / roundSMBTo
+                rT.smbObservation = rT.smbObservation?.copy(atSizeLimit = microBolus > 0 && microBolus >= maxBolus, belowStep = insulinReq > 0 && microBolus == 0.0 && maxBolus > 0)
                 // calculate a long enough zero temp to eventually correct back up to target
                 val smbTarget = target_bg
                 val worstCaseInsulinReq = (smbTarget - (naive_eventualBG + minIOBPredBG) / 2.0) / sens
@@ -1227,6 +1238,7 @@ class DetermineBasalSMB(
                         rT.reason.append("Microbolusing ${microBolus}U. ")
                     }
                 } else {
+                    rT.smbObservation = rT.smbObservation?.copy(intervalWaiting = true)
                     val nextBolusMins = (SMBInterval - lastBolusAge) / 60.0
                     val nextBolusSeconds = (SMBInterval - lastBolusAge) % 60
                     val waitingSeconds = round(nextBolusSeconds, 0) % 60

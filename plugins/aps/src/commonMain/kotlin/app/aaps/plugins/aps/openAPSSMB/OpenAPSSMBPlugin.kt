@@ -9,6 +9,7 @@ import app.aaps.core.data.time.SystemTimeZone
 import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.InterfacesStrings
 import app.aaps.core.interfaces.aps.APS
+import app.aaps.core.interfaces.aps.SmbSwitch
 import app.aaps.core.interfaces.aps.APSResult
 import app.aaps.core.interfaces.aps.AutosensResult
 import app.aaps.core.interfaces.aps.CurrentTemp
@@ -54,6 +55,7 @@ import app.aaps.core.keys.IntKey
 import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.keys.interfaces.TextRef.Companion.withArgs
+import app.aaps.core.keys.interfaces.withNote
 import app.aaps.core.objects.constraints.ConstraintObject
 import app.aaps.core.objects.extensions.convertedToAbsolute
 import app.aaps.core.objects.extensions.plannedRemainingMinutes
@@ -63,6 +65,9 @@ import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.icons.IcPluginOpenAPS
 import app.aaps.core.ui.compose.preference.PreferenceSubScreenDef
 import app.aaps.plugins.aps.ApsStrings
+import app.aaps.plugins.aps.invalidSmbIncrement
+import app.aaps.plugins.aps.smbOffReason
+import app.aaps.plugins.aps.smbSceneNote
 import app.aaps.plugins.aps.events.EventOpenAPSUpdateGui
 import app.aaps.plugins.aps.events.EventResetOpenAPSGui
 import app.aaps.plugins.aps.keys.ApsIntentKey
@@ -102,7 +107,8 @@ open class OpenAPSSMBPlugin(
     private val glucoseStatusCalculatorSMB: GlucoseStatusCalculatorSMB,
     private val apsResultProvider: () -> APSResult,
     private val ch: ConcentrationHelper,
-    private val fabricPrivacy: FabricPrivacy
+    private val fabricPrivacy: FabricPrivacy,
+    private val smbSwitch: SmbSwitch
 ) : PluginBaseWithPreferences(
     PluginDescription()
         .mainType(PluginType.APS)
@@ -111,7 +117,8 @@ open class OpenAPSSMBPlugin(
                 apsPlugin = plugin as APS,
                 rxBus = rxBus,
                 rh = rh,
-                dateUtil = dateUtil
+                dateUtil = dateUtil,
+                canCalculate = config.APS && !config.AAPSCLIENT && !config.PUMPCONTROL
             )
         }
         .icon(IcPluginOpenAPS)
@@ -125,9 +132,10 @@ open class OpenAPSSMBPlugin(
 ), APS, PluginConstraints {
 
     // last values
-    override var lastAPSRun: Long = 0
+    @kotlin.concurrent.Volatile
+    final override var publishedRun = APS.PublishedRun()
+        private set
     override val algorithm = APSResult.Algorithm.SMB
-    override var lastAPSResult: APSResult? = null
     override fun usingDynamicIsf(): Boolean = preferences.get(BooleanKey.ApsUseDynamicSensitivity)
     override fun offersDynamicSensitivity(): Boolean = true
 
@@ -281,7 +289,7 @@ open class OpenAPSSMBPlugin(
 
     override suspend fun invoke(initiator: String, tempBasalFallback: Boolean) = withContext(Dispatchers.Default) {
         aapsLogger.debug(LTag.APS, "invoke from $initiator tempBasalFallback: $tempBasalFallback")
-        lastAPSResult = null
+        publishedRun = APS.PublishedRun(lastAPSRun)
         val glucoseStatus = glucoseStatusProvider.glucoseStatusData
         val profile = profileFunction.getProfile()
         val pump = activePlugin.activePump
@@ -323,7 +331,8 @@ open class OpenAPSSMBPlugin(
                 IntKey.ApsDynIsfAdjustmentFactor.min.toDouble(),
                 IntKey.ApsDynIsfAdjustmentFactor.max.toDouble()
             )
-        val smbEnabled = preferences.get(BooleanKey.ApsUseSmb)
+        // The switch in force: a running scene can set it, the checkbox otherwise
+        val smbEnabled = smbSwitch.inForce().isOn
         val advancedFiltering = constraintsChecker.isAdvancedFilteringEnabled().also { inputConstraints.copyReasons(it) }.value()
 
         val now = dateUtil.now()
@@ -437,7 +446,8 @@ open class OpenAPSSMBPlugin(
         // Refuse to run the algorithm with degenerate ISF inputs — division by these would produce NaN/Infinity in the result.
         // carb_ratio feeds csf (sens/carb_ratio) and autosensResult.ratio becomes the non-dynISF sensitivityRatio
         // (sens = profile.sens/sensitivityRatio); a non-finite/≤0 value of either cascades to a NaN carbsReq (round() crash).
-        val invalidInputs = !oapsProfile.sens.isFinite() || oapsProfile.sens <= 0.0 ||
+        val invalidStep = invalidSmbIncrement(microBolusAllowed, oapsProfile.bolus_increment)
+        val invalidInputs = invalidStep || !oapsProfile.sens.isFinite() || oapsProfile.sens <= 0.0 ||
             !oapsProfile.carb_ratio.isFinite() || oapsProfile.carb_ratio <= 0.0 ||
             !autosensResult.ratio.isFinite() || autosensResult.ratio <= 0.0 ||
             (effectiveDynIsfMode && (
@@ -446,7 +456,8 @@ open class OpenAPSSMBPlugin(
                     oapsProfile.insulinDivisor <= 0
                 ))
         if (invalidInputs) {
-            val msg = "OpenAPS SMB aborting: invalid ISF inputs " +
+            val msg = if (invalidStep) "OpenAPS SMB aborting: invalid pump bolus increment ${oapsProfile.bolus_increment}"
+            else "OpenAPS SMB aborting: invalid ISF inputs " +
                 "dynIsfMode=$effectiveDynIsfMode sens=${oapsProfile.sens} " +
                 "carb_ratio=${oapsProfile.carb_ratio} autosensRatio=${autosensResult.ratio} " +
                 "variable_sens=${oapsProfile.variable_sens} TDD=${oapsProfile.TDD} " +
@@ -490,8 +501,7 @@ open class OpenAPSSMBPlugin(
             determineBasalResult.currentTemp = currentTemp
             determineBasalResult.oapsProfile = oapsProfile
             determineBasalResult.mealData = mealData
-            lastAPSResult = determineBasalResult
-            lastAPSRun = now
+            publishedRun = APS.PublishedRun(now, determineBasalResult)
             aapsLogger.debug(LTag.APS, "Result: $it")
             rxBus.send(EventAPSCalculationFinished())
         }
@@ -540,8 +550,8 @@ open class OpenAPSSMBPlugin(
     }
 
     override suspend fun isSMBModeEnabled(value: Constraint<Boolean>): Constraint<Boolean> {
-        val enabled = preferences.get(BooleanKey.ApsUseSmb)
-        if (!enabled) value.set(false, rh.gs(ApsStrings.smb_disabled_in_preferences), this)
+        val smb = smbSwitch.inForce()
+        if (!smb.isOn) value.set(false, smbOffReason(smb, rh), this)
         return value
     }
 
@@ -577,7 +587,8 @@ open class OpenAPSSMBPlugin(
             BooleanKey.ApsDynIsfAdjustSensitivity,
             BooleanKey.ApsSensitivityRaisesTarget,
             BooleanKey.ApsResistanceLowersTarget,
-            BooleanKey.ApsUseSmb,
+            // While a scene sets SMB, the setting says so: it applies again when the scene ends
+            BooleanKey.ApsUseSmb.withNote { smbSceneNote(smbSwitch.inForce(), rh) },
             BooleanKey.ApsUseSmbWithHighTt,
             BooleanKey.ApsUseSmbAlways,
             BooleanKey.ApsUseSmbWithCob,

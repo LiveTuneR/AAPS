@@ -16,7 +16,6 @@ import app.aaps.plugins.aps.autotune.data.BGDatum
 import app.aaps.plugins.aps.autotune.data.PreppedGlucose
 import app.aaps.shared.tests.TestBaseWithProfile
 import com.google.common.truth.Truth.assertThat
-import kotlinx.datetime.offsetAt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.jupiter.api.BeforeEach
@@ -44,6 +43,55 @@ class AutotuneCoreTest : TestBaseWithProfile() {
         SystemTimeZone.invalidate()
     }
 
+    @Test
+    fun `a zero intermediate denominator cannot produce an unusable profile`() {
+        val source = File("src/androidHostTest/res/autotune/test1/profile.pump.json").readText()
+        val input = atProfileFromOapsJson(JSONObject(source), dateUtil)!!
+        input.basal.fill(1.0)
+        input.isf = 50.0
+        val original = input.basal.copyOf()
+        val midnight = Instant.parse("2025-01-01T22:00:00Z").toEpochMilliseconds()
+        // Earlier steps can leave a later three-hour window with a zero total,
+        // even though no input hour was zero.
+        val points = (0..22).map { hour ->
+            BGDatum(dateUtil).also {
+                it.date = midnight + T.hours(hour.toLong()).msecs()
+                it.deviation = if (hour == 0) -750.0 else -250.0
+            }
+        }
+        val prep = PreppedGlucose(midnight, emptyList(), emptyList(), emptyList(), points, dateUtil)
+        whenever(preferences.get(DoubleKey.AutosensMax)).thenReturn(autotuneMax)
+        whenever(preferences.get(DoubleKey.AutosensMin)).thenReturn(autotuneMin)
+        whenever(preferences.get(DoubleKey.ApsSmbMin5MinCarbsImpact)).thenReturn(min5mCarbImpact)
+        val trial = autotuneCore.tuneAllTheThings(prep, input, input)
+        assertThat(input.basal).isEqualTo(original)
+        assertThat(trial).isNull()
+    }
+
+    @Test
+    fun `reject zero or nonfinite denominators without modifying the input`() {
+        val source = File("src/androidHostTest/res/autotune/test1/profile.pump.json").readText()
+        val input = atProfileFromOapsJson(JSONObject(source), dateUtil)!!
+        val pump = atProfileFromOapsJson(JSONObject(source), dateUtil)!!
+        val prep = PreppedGlucose(1L, emptyList(), emptyList(), emptyList(), emptyList(), dateUtil)
+        val original = input.basal.copyOf()
+        val normalIc = input.ic
+        val normalIsf = pump.isf
+        whenever(preferences.get(DoubleKey.AutosensMax)).thenReturn(autotuneMax)
+        for (invalid in listOf(0.0, Double.NaN, Double.POSITIVE_INFINITY)) {
+            whenever(preferences.get(DoubleKey.AutosensMin)).thenReturn(autotuneMin)
+            input.ic = invalid
+            assertThat(autotuneCore.tuneAllTheThings(prep, input, pump)).isNull()
+            input.ic = normalIc
+            pump.isf = invalid
+            assertThat(autotuneCore.tuneAllTheThings(prep, input, pump)).isNull()
+            pump.isf = normalIsf
+            whenever(preferences.get(DoubleKey.AutosensMin)).thenReturn(invalid)
+            assertThat(autotuneCore.tuneAllTheThings(prep, input, pump)).isNull()
+            assertThat(input.basal).isEqualTo(original)
+        }
+    }
+
     @Suppress("SpellCheckingInspection")
     @Test
     fun autotuneCoreTest1() { // Test if AutotuneCore with input files of OpenAPS categorisation gives correct output profile
@@ -57,7 +105,7 @@ class AutotuneCoreTest : TestBaseWithProfile() {
         whenever(preferences.get(DoubleKey.ApsSmbMin5MinCarbsImpact)).thenReturn(min5mCarbImpact)
         val oapsOutputProfileJson = File("src/androidHostTest/res/autotune/test1/aapsorefprofile.json").readText()
         val oapsOutputProfile = atProfileFromOapsJson(JSONObject(oapsOutputProfileJson), dateUtil)!!
-        val outProfile = autotuneCore.tuneAllTheThings(prep, inputProfile, inputProfile)
+        val outProfile = checkNotNull(autotuneCore.tuneAllTheThings(prep, inputProfile, inputProfile))
         assertThat(outProfile.isf).isEqualTo(oapsOutputProfile.isf)
         assertThat(outProfile.ic).isEqualTo(oapsOutputProfile.ic)
         for (i in 0..23) {
@@ -79,7 +127,7 @@ class AutotuneCoreTest : TestBaseWithProfile() {
         whenever(preferences.get(DoubleKey.ApsSmbMin5MinCarbsImpact)).thenReturn(min5mCarbImpact)
         val oapsOutputProfileJson = File("src/androidHostTest/res/autotune/test4/newprofile.2022-05-30.json").readText()
         val oapsOutputProfile = atProfileFromOapsJson(JSONObject(oapsOutputProfileJson), dateUtil)!!
-        val outProfile = autotuneCore.tuneAllTheThings(prep, inputProfile, pumpProfile)
+        val outProfile = checkNotNull(autotuneCore.tuneAllTheThings(prep, inputProfile, pumpProfile))
         assertThat(outProfile.isf).isEqualTo(oapsOutputProfile.isf)
         assertThat(outProfile.ic).isEqualTo(oapsOutputProfile.ic)
         for (i in 0..23) {
@@ -113,7 +161,7 @@ class AutotuneCoreTest : TestBaseWithProfile() {
         whenever(preferences.get(DoubleKey.ApsSmbMin5MinCarbsImpact)).thenReturn(min5mCarbImpact)
         val oapsOutputProfileJson = File("src/androidHostTest/res/autotune/test1/aapsorefprofile.json").readText()
         val oapsOutputProfile = atProfileFromOapsJson(JSONObject(oapsOutputProfileJson), dateUtil)!!
-        val outProfile = autotuneCore.tuneAllTheThings(prep, inputProfile, inputProfile)
+        val outProfile = checkNotNull(autotuneCore.tuneAllTheThings(prep, inputProfile, inputProfile))
         assertThat(outProfile.isf).isEqualTo(oapsOutputProfile.isf)
         assertThat(outProfile.ic).isEqualTo(oapsOutputProfile.ic)
     }

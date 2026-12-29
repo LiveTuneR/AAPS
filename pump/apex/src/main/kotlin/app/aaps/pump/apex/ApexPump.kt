@@ -31,6 +31,8 @@ class ApexPump @Inject constructor(
     val preferences: Preferences,
 ) {
     private val _lastDataTime = MutableStateFlow(0L)
+    internal val refillStatus = MutableStateFlow(app.aaps.pump.apex.refill.RefillStatus())
+    internal val shadowStatus = MutableStateFlow(app.aaps.pump.apex.shadow.ShadowStatus())
     val lastDataTimeFlow: StateFlow<Long> = _lastDataTime.asStateFlow()
 
     private val _lastBolusTime = MutableStateFlow<Long?>(null)
@@ -138,15 +140,15 @@ class ApexPump @Inject constructor(
             alarms = obj.alarms
         )
 
-        updates.apply { when {
-            new.basal != basal -> add(Update.BasalChanged)
-            new.tbr != tbr -> add(Update.TBRChanged)
-            new.maxBasal != maxBasal || new.maxBolus != maxBolus -> add(Update.ConstraintsChanged)
-            new.currentBasalPattern != currentBasalPattern || new.isAdvancedBolusEnabled != isAdvancedBolusEnabled -> add(Update.UnadvisedSettingsChanged)
-            new.batteryLevel != batteryLevel -> add(Update.BatteryChanged)
-            new.reservoirLevel != reservoirLevel -> add(Update.ReservoirChanged)
-            new.alarms != alarms -> add(Update.AlarmsChanged)
-        } }
+        // All changes belong to one status frame. Do not lose an alarm behind a basal change.
+        if (new.basal != basal) updates.add(Update.BasalChanged)
+        if (new.tbr != tbr) updates.add(Update.TBRChanged)
+        if (new.maxBasal != maxBasal || new.maxBolus != maxBolus) updates.add(Update.ConstraintsChanged)
+        if (new.currentBasalPattern != currentBasalPattern || new.isAdvancedBolusEnabled != isAdvancedBolusEnabled)
+            updates.add(Update.UnadvisedSettingsChanged)
+        if (new.batteryLevel != batteryLevel) updates.add(Update.BatteryChanged)
+        if (new.reservoirLevel != reservoirLevel) updates.add(Update.ReservoirChanged)
+        if (new.alarms != alarms) updates.add(Update.AlarmsChanged)
 
         lastV1 = obj
 
@@ -252,7 +254,11 @@ class ApexPump @Inject constructor(
         val isAbsolute: Boolean,
         val durationMinutes: Int,
         val elapsedMinutes: Int,
-    )
+    ) {
+        val remainingMinutes: Int get() = (durationMinutes - elapsedMinutes).coerceIn(0, durationMinutes.coerceAtLeast(0))
+        fun startedAt(sampleTime: Long) = sampleTime - elapsedMinutes.coerceAtLeast(0) * 60_000L
+        fun endsAt(sampleTime: Long) = startedAt(sampleTime) + durationMinutes.coerceAtLeast(0) * 60_000L
+    }
 
     data class InProgressBolus(
         val operationUuid: String,
@@ -325,7 +331,7 @@ class ApexPump @Inject constructor(
         fun getReservoirLevel(rh: ResourceHelper): String = rh.gs(R.string.overview_pump_reservoir, reservoirLevel)
 
         fun getTBR(rh: ResourceHelper): String = if (tbr != null) {
-            val diff = tbr.durationMinutes - tbr.elapsedMinutes
+            val diff = tbr.remainingMinutes
             val value = if (tbr.isAbsolute) tbr.rate else tbr.percentage
             if (diff >= 60)
                 rh.gs(

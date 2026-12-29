@@ -28,6 +28,7 @@ import app.aaps.core.data.ui.ConfirmationRole
 import app.aaps.core.interfaces.InterfacesStrings
 import app.aaps.core.interfaces.aps.GlucoseStatus
 import app.aaps.core.interfaces.aps.Loop
+import app.aaps.core.interfaces.aps.SmbSwitch
 import app.aaps.core.interfaces.automation.Automation
 import app.aaps.core.interfaces.automation.AutomationEvent
 import app.aaps.core.interfaces.bolus.BatchAction
@@ -45,6 +46,7 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.maintenance.ImportExportPrefs
 import app.aaps.core.interfaces.nsclient.ProcessedDeviceStatusData
+import app.aaps.core.interfaces.overview.InsulinNowProvider
 import app.aaps.core.interfaces.overview.SensitivityOverview
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.plugin.PluginBase
@@ -64,9 +66,11 @@ import app.aaps.core.interfaces.rx.events.EventShowSnackbar
 import app.aaps.core.interfaces.rx.events.EventWearUpdateGui
 import app.aaps.core.interfaces.rx.weardata.ActiveSceneInfo
 import app.aaps.core.interfaces.rx.weardata.CwfMetadataKey
+import app.aaps.core.interfaces.overview.graph.OverviewDataCache
 import app.aaps.core.interfaces.overview.graph.buildTargetLine
 import app.aaps.core.interfaces.overview.graph.targetMiddleMgdl
 import app.aaps.core.interfaces.rx.weardata.EventData
+import app.aaps.core.interfaces.rx.weardata.StepWindows
 import app.aaps.core.interfaces.rx.weardata.EventData.RunningModeList.AvailableRunningMode
 import app.aaps.core.interfaces.rx.weardata.LoopStatusData
 import app.aaps.core.interfaces.rx.weardata.OapsResultInfo
@@ -83,6 +87,7 @@ import app.aaps.core.interfaces.scenes.SceneAutomationApi
 import app.aaps.core.interfaces.scenes.SceneAutomationResult
 import app.aaps.core.interfaces.scenes.SceneChainResolver
 import app.aaps.core.interfaces.tempTargets.ttDurationMinutes
+import app.aaps.core.interfaces.tempTargets.ttPresets
 import app.aaps.core.interfaces.tempTargets.ttTargetMgdl
 import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.interfaces.utils.DateUtil
@@ -187,6 +192,9 @@ class DataHandlerMobile(
     @Inject lateinit var sensitivityOverview: SensitivityOverview
     @Inject lateinit var eatReminder: EatReminder
     @Inject lateinit var clientControlDispatcher: ClientControlActionDispatcher
+    @Inject lateinit var insulinNowProvider: InsulinNowProvider
+    @Inject lateinit var overviewDataCache: OverviewDataCache
+    @Inject lateinit var smbSwitch: SmbSwitch
 
     // App lifetime: this is a @Singleton that subscribes in init and
     // never tears down. Dispatchers.IO because that is what the io scheduler gave these handlers, and
@@ -289,6 +297,10 @@ class DataHandlerMobile(
             )
         }
         onEvent<EventData.RunningModeRequest> { handleAvailableRunningModes() }
+        onEvent<EventData.TempTargetPresetRequest> {
+            sendTempTargetPresets()
+            sendStatus("TempTargetPresetRequest")
+        }
         onControlEvent<EventData.RunningModeSelected> { handleRunningModeSelected(it) }
         onControlEvent<EventData.RunningModeConfirmed> { handleRunningModeConfirmed(it) }
         onEvent<EventData.ActionTddStatus> { handleTddStatus() }
@@ -843,7 +855,7 @@ class DataHandlerMobile(
                 message = "",
                 returnCommand = EventData.ActionSceneStopConfirmed(triggerChain = triggerChain),
                 lines = lines,
-                deferConfirm = config.AAPSCLIENT
+                deferConfirm = true
             )
         )
     }
@@ -959,8 +971,10 @@ class DataHandlerMobile(
     /**
      * Relay a role-transparent PREPARE ([BatchExecutor]/[WizardExecutor]) result to the watch: a [ActionProgress.Prepared]
      * becomes the master-authored confirmation lines screen (carrying only the parked [returnCommand] bolusId); any
-     * failure becomes a [sendError]. [title] is the watch's curved header. On a CLIENT the confirm is marked
-     * [EventData.ConfirmAction.deferConfirm] so the watch waits for the master's real commit terminal (no false "sent").
+     * failure becomes a [sendError]. [title] is the watch's curved header. The confirm is marked
+     * [EventData.ConfirmAction.deferConfirm] so the watch waits for the real commit terminal (no false "sent").
+     * This is the same on a master and on a CLIENT: the message of the watch can get lost on its way to the phone
+     * too, and then the watch must not show a success.
      */
     private fun shipPrepared(progress: ActionProgress, title: String, returnCommand: (bolusId: Long) -> EventData) {
         when (progress) {
@@ -969,7 +983,7 @@ class DataHandlerMobile(
                     title, message = "",
                     returnCommand = returnCommand(progress.id),
                     lines = progress.lines.map { EventData.ConfirmActionLine(it.role.name, it.text) },
-                    deferConfirm = config.AAPSCLIENT,
+                    deferConfirm = true,
                     wizardDetail = progress.wizardDetail,
                 )
             )
@@ -979,15 +993,17 @@ class DataHandlerMobile(
     }
 
     /**
-     * Map a role-transparent COMMIT result: [ActionProgress.Applied] runs [onApplied] and — on a CLIENT — tells the
-     * watch to show its (deferred) success animation via [EventData.RemoteDelivered]; any failure → [sendError].
-     * On a master the watch already showed success locally on ✓ (the confirm wasn't deferred), so no RemoteDelivered.
+     * Map a role-transparent COMMIT result: [ActionProgress.Applied] runs [onApplied] and tells the watch to show
+     * its (deferred) success animation via [EventData.RemoteDelivered]; any failure → [sendError].
+     *
+     * On a master, Applied means that the phone took the command. A bolus is given after that: a pump failure comes
+     * later as the delivery alarm, not through this answer.
      */
     private fun onCommitResult(progress: ActionProgress, onApplied: () -> Unit = {}) {
         when (progress) {
             is ActionProgress.Applied -> {
                 onApplied()
-                if (config.AAPSCLIENT) sendToWear(EventData.RemoteDelivered)
+                sendToWear(EventData.RemoteDelivered)
             }
 
             else                      -> sendError(relayReason(progress))
@@ -1051,7 +1067,9 @@ class DataHandlerMobile(
     private suspend fun handleProfileSwitchSendInitialData() {
         val activeProfileSwitch = persistenceLayer.getEffectiveProfileSwitchActiveAt(dateUtil.now())
         if (activeProfileSwitch != null) { // read CPP values
-            sendToWear(EventData.ActionProfileSwitchOpenActivity(T.msecs(activeProfileSwitch.originalTimeshift).hours().toInt(), activeProfileSwitch.originalPercentage, activeProfileSwitch.originalDuration.toInt()))
+            // The duration is the requested switch's: the EPS has none
+            val duration = persistenceLayer.getProfileSwitchActiveAt(dateUtil.now())?.duration ?: 0L
+            sendToWear(EventData.ActionProfileSwitchOpenActivity(T.msecs(activeProfileSwitch.originalTimeshift).hours().toInt(), activeProfileSwitch.originalPercentage, duration.toInt()))
         } else {
             sendError(rh.gs(SyncStrings.no_active_profile))
             return
@@ -1101,6 +1119,17 @@ class DataHandlerMobile(
             EventData.ActionTempTargetPreCheck.TempTargetCommand.PRESET_HYPO     -> sendPreset(TT.Reason.HYPOGLYCEMIA)
             EventData.ActionTempTargetPreCheck.TempTargetCommand.PRESET_EATING   -> sendPreset(TT.Reason.EATING_SOON)
             EventData.ActionTempTargetPreCheck.TempTargetCommand.CANCEL          -> sendTt(BatchAction.TempTarget(TT.Reason.WEAR.text, 0.0, 0.0, 0, 0))
+
+            // A preset of the list the watch got from this phone (sendTempTargetPresets). The values are read
+            // again here, so a preset that was changed after the watch got the list starts with its new values.
+            EventData.ActionTempTargetPreCheck.TempTargetCommand.PRESET_ID       -> {
+                val preset = preferences.ttPresets().firstOrNull { it.id == action.presetId }
+                if (preset == null) {
+                    sendError(rh.gs(SyncStrings.wear_action_tempt_preset_error))
+                    return
+                }
+                sendTt(BatchAction.TempTarget(preset.reason.text, preset.targetValue, preset.targetValue, T.msecs(preset.duration).mins().toInt(), 0))
+            }
 
             EventData.ActionTempTargetPreCheck.TempTargetCommand.MANUAL          -> {
                 if (profileFunction.getUnits() == GlucoseUnit.MGDL != action.isMgdl) {
@@ -1246,7 +1275,7 @@ class DataHandlerMobile(
     private fun sendQuickWizardListToWear() =
         sendToWear(EventData.QuickWizard(ArrayList(quickWizard.list().filter { e -> e.forDevice(QuickWizardEntry.DEVICE_WATCH) }.map { e -> e.toWear() })))
 
-    suspend fun resendData(from: String) {
+    suspend fun resendData(from: String, routine: Boolean = false) {
         aapsLogger.debug(LTag.WEAR, "Sending data to wear from $from")
         // Wear can request a resend before MainApp's init scope has populated pluginStore.plugins
         // (e.g. immediately after device reboot). Skip until the active pump is selectable —
@@ -1271,7 +1300,8 @@ class DataHandlerMobile(
                 carbsButtonIncrement1 = preferences.get(IntKey.OverviewCarbsButtonIncrement1),
                 carbsButtonIncrement2 = preferences.get(IntKey.OverviewCarbsButtonIncrement2),
                 pushedWatchface = preferences.get(StringKey.WearPushedWatchface),
-                alertOverrideDnd = preferences.get(BooleanKey.AlertOverrideDoNotDisturb)
+                alertOverrideDnd = preferences.get(BooleanKey.AlertOverrideDoNotDisturb),
+                acceptsStepWindows = true
             )
         )
         // QuickWizard
@@ -1283,8 +1313,10 @@ class DataHandlerMobile(
         // Same condition as the live push in WearPlugin (scenes.activeFlow) — the tile is fed by both,
         // so a resend must not disagree with the flow about whether the STOP button belongs there.
         sendActiveSceneState(scenes.hasSceneToStop())
+        // Temp target presets
+        sendTempTargetPresets()
         // GraphData
-        buildGraphData()?.let { sendToWear(it) }
+        buildGraphData()?.let { rxBus.send(EventMobileToWear(it, routineGraph = routine)) }
         // Treatments
         sendTreatments()
         // Status
@@ -1340,6 +1372,41 @@ class DataHandlerMobile(
     }
 
     /**
+     * The temp target presets for the picker on the watch, in the order the phone shows them. A fixed preset has
+     * no stored name, so its name comes from its reason, as on the phone.
+     */
+    // internal, not private, so the test can drive it without the rest of resendData.
+    internal fun sendTempTargetPresets() {
+        val units = profileFunction.getUnits()
+        val entries = preferences.ttPresets().map { preset ->
+            val kind = if (preset.isDeletable) EventData.TempTargetPresetList.Kind.CUSTOM else preset.reason.toPresetKind()
+            EventData.TempTargetPresetList.PresetEntry(
+                id = preset.id,
+                title = kind.fixedName() ?: preset.name ?: "",
+                target = profileUtil.toTargetRangeString(preset.targetValue, preset.targetValue, GlucoseUnit.MGDL, units),
+                durationMinutes = T.msecs(preset.duration).mins().toInt(),
+                kind = kind
+            )
+        }
+        sendToWear(EventData.TempTargetPresetList(ArrayList(entries)))
+    }
+
+    private fun TT.Reason.toPresetKind(): EventData.TempTargetPresetList.Kind = when (this) {
+        TT.Reason.EATING_SOON  -> EventData.TempTargetPresetList.Kind.EATING_SOON
+        TT.Reason.ACTIVITY     -> EventData.TempTargetPresetList.Kind.ACTIVITY
+        TT.Reason.HYPOGLYCEMIA -> EventData.TempTargetPresetList.Kind.HYPO
+        else                   -> EventData.TempTargetPresetList.Kind.CUSTOM
+    }
+
+    /** The name of a fixed preset as the phone shows it, or null for a preset of the wearer. */
+    private fun EventData.TempTargetPresetList.Kind.fixedName(): String? = when (this) {
+        EventData.TempTargetPresetList.Kind.EATING_SOON -> rh.gs(CoreUiStrings.eatingsoon)
+        EventData.TempTargetPresetList.Kind.ACTIVITY    -> rh.gs(CoreUiStrings.activity)
+        EventData.TempTargetPresetList.Kind.HYPO        -> rh.gs(CoreUiStrings.hypo)
+        EventData.TempTargetPresetList.Kind.CUSTOM      -> null
+    }
+
+    /**
      * What the watch shows for the active scene: the tile's End button, its Skip button when a
      * follow-up can start, and the Loop Status card. [active] comes from the caller so this agrees
      * with `scenes.activeFlow`, which is wider than "running": an expired scene whose banner is
@@ -1360,21 +1427,22 @@ class DataHandlerMobile(
     /**
      * The profile in force for Loop Status, or null when none is set.
      *
-     * A temporary switch ends at its start plus its duration - not at the stored end, which the
-     * sync paths leave at zero - and the profile that returns is whichever switch is in force one
-     * millisecond after that, the same rule the phone's profile management uses. A switch the
-     * active scene made is marked, so the watch can show the scene's icon beside it.
+     * The name and values are the effective switch's, what the pump runs. It has no duration, so the
+     * end is the one of the profile switch in force now, and the profile that returns is whichever
+     * switch is in force one millisecond after that, the same rule the phone's profile management
+     * uses. A switch the active scene made is marked, so the watch can show the scene's icon beside it.
      *
      * internal so DataHandlerMobileProfileInfoTest can drive it without the whole status builder.
      */
     internal suspend fun profileInfo(now: Long, sceneRecords: ActiveSceneState.ScopedRecords?): ProfileInfo? {
         val switch = persistenceLayer.getEffectiveProfileSwitchActiveAt(now) ?: return null
-        val end = if (switch.originalDuration > 0) switch.timestamp + switch.originalDuration else null
+        val requested = persistenceLayer.getProfileSwitchActiveAt(now)
+        val end = requested?.takeIf { it.duration > 0 }?.end
         // The scene's profile switch id is a local id on both sides: the client resolves it by
         // Nightscout id. The link stored on the effective switch is not: a client gets the master's
         // id from Nightscout. So the mark compares against the profile switch in force now instead.
         val scenePsId = sceneRecords?.psId
-        val fromScene = scenePsId != null && persistenceLayer.getProfileSwitchActiveAt(now)?.id == scenePsId
+        val fromScene = scenePsId != null && requested?.id == scenePsId
         return ProfileInfo(
             name = switch.originalProfileName,
             percentage = switch.originalPercentage,
@@ -1407,20 +1475,12 @@ class DataHandlerMobile(
         var runningTime = startTimeWindow
         var beginBasalValue = profile.getBasal(beginBasalSegmentTime)
         var endBasalValue = beginBasalValue
-        var tb1 = tempBasals.at(runningTime)
+        var tb1: TB? = null
         var tb2: TB?
         var tbBefore = beginBasalValue
         var tbAmount = beginBasalValue
         var tbStart = runningTime
-        if (tb1 != null) {
-            val profileTB = profileFunction.getProfile(runningTime)
-            if (profileTB != null) {
-                tbAmount = tb1.convertedToAbsolute(runningTime, profileTB)
-                tbStart = runningTime
-            }
-        }
         while (runningTime < now) {
-            val profileTB = profileFunction.getProfile(runningTime) ?: return
             //basal rate
             endBasalValue = profile.getBasal(runningTime)
             if (endBasalValue != beginBasalValue) {
@@ -1450,11 +1510,11 @@ class DataHandlerMobile(
                     tb1 = tb2
                     tbStart = runningTime
                     tbBefore = endBasalValue
-                    tbAmount = tb1.convertedToAbsolute(runningTime, profileTB)
+                    tbAmount = tb1.wearGraphRate(runningTime, profileFunction) ?: return
                 }
 
                 tb1 != null && tb2 != null -> {
-                    val currentAmount = tb2.convertedToAbsolute(runningTime, profileTB)
+                    val currentAmount = tb2.wearGraphRate(runningTime, profileFunction) ?: return
                     if (currentAmount != tbAmount) {
                         temps.add(EventData.TreatmentData.TempBasal(tbStart, tbBefore, runningTime, currentAmount, tbAmount))
                         tbStart = runningTime
@@ -1477,8 +1537,7 @@ class DataHandlerMobile(
                 temps.add(EventData.TreatmentData.TempBasal(tbStart, tbBefore, now - 60 * 1000, endBasalValue, tbAmount))
             } else {
                 //express currently running temp by painting it a bit into the future
-                val profileNow = profileFunction.getProfile(now)
-                val currentAmount = tb2.convertedToAbsolute(now, profileNow!!)
+                val currentAmount = tb2.wearGraphRate(now, profileFunction) ?: return
                 if (currentAmount != tbAmount) {
                     temps.add(EventData.TreatmentData.TempBasal(tbStart, tbBefore, now, tbAmount, tbAmount))
                     temps.add(EventData.TreatmentData.TempBasal(now, tbAmount, runningTime + 5 * 60 * 1000, currentAmount, currentAmount))
@@ -1490,8 +1549,7 @@ class DataHandlerMobile(
             tb2 = tempBasals.at(now) //use "now" to express current situation
             if (tb2 != null) {
                 //onset at the end
-                val profileTB = profileFunction.getProfile(runningTime)
-                val currentAmount = tb2.convertedToAbsolute(runningTime, profileTB!!)
+                val currentAmount = tb2.wearGraphRate(runningTime, profileFunction) ?: return
                 temps.add(EventData.TreatmentData.TempBasal(now - 60 * 1000, endBasalValue, runningTime + 5 * 60 * 1000, currentAmount, currentAmount))
             }
         }
@@ -1610,9 +1668,13 @@ class DataHandlerMobile(
         val units = profileFunction.getUnits()
         var tempTargetLevel = 0
         var tempTargetDuration = -1L
+        var tempTargetTotalDuration = -1L
+        var tempTargetFromScene = false
         val tempTarget = persistenceLayer.getTemporaryTargetActiveAt(dateUtil.now())?.let { tempTarget ->
             tempTargetLevel = 2     // Yellow
             tempTargetDuration = tempTarget.end - dateUtil.now()
+            tempTargetTotalDuration = tempTarget.duration
+            tempTargetFromScene = tempTarget.id == activeSceneSync.getActiveState()?.scopedRecords?.ttId
             profileUtil.toTargetRangeString(tempTarget.lowTarget, tempTarget.highTarget, GlucoseUnit.MGDL, units)
         } ?: profileFunction.getProfile()?.let { profile ->
             // If the target is not the same as set in the profile then oref has overridden it
@@ -1639,7 +1701,22 @@ class DataHandlerMobile(
                 pump.reservoirLevel.value?.iU(c)?.let { if (pump.pumpDescription.isPatchPump && it > maxReading) maxReading else it }
             }
         val reservoir = reservoirKnown ?: 0.0
-        val reservoirString = if (reservoir > 0) decimalFormatter.to0Decimal(reservoir, rh.gs(CoreUiStrings.insulin_unit_shortname)) else ""
+        // Above what the pump can measure: the phone's status lights show "50+ U", so does the watch. On a client
+        // the master says so with a display override (PumpStatusProviderImpl), as for the status lights.
+        val reservoirAboveRange =
+            if (config.AAPSCLIENT) processedDeviceStatusData.pumpData?.reservoirDisplayOverride?.isNotEmpty() == true
+            else pump.pumpDescription.isPatchPump && reservoirKnown != null && reservoirKnown >= maxReading
+        val reservoirRangeMax = reservoirRangeMaxForWatch(
+            masterLimit = reservoir.takeIf { config.AAPSCLIENT && reservoirAboveRange },
+            isPatchPump = pump.pumpDescription.isPatchPump,
+            maxReading = maxReading,
+            reservoir = reservoir
+        )
+        val reservoirString = when {
+            reservoir <= 0      -> ""
+            reservoirAboveRange -> rh.gs(CoreUiStrings.value_with_unit, decimalFormatter.to0Decimal(reservoir) + "+", rh.gs(CoreUiStrings.insulin_unit_shortname))
+            else                -> decimalFormatter.to0Decimal(reservoir, rh.gs(CoreUiStrings.insulin_unit_shortname))
+        }
         val resUrgent = preferences.get(IntKey.OverviewResCritical)
         val resWarn = preferences.get(IntKey.OverviewResWarning)
         val reservoirLevel = when {
@@ -1655,6 +1732,9 @@ class DataHandlerMobile(
         val runningModeRecord = loop.runningModeRecord()
         // The "time to eat" timer, on a client the copy of the master's
         val eatReminderState = eatReminder.state.value
+        // SMB and insulin now, from the same source as the overview, so the watch never shows something else
+        val insulinNow = insulinNowProvider.insulinNow(overviewDataCache.tbrFlow.value, dateUtil.now())
+        val smbState = insulinNowProvider.smbState(smbSwitch.inForce().isOn)
 
         sendToWear(
             EventData.Status(
@@ -1681,7 +1761,14 @@ class DataHandlerMobile(
                 modeEndTime = runningModeRecord.endTimeForWatch(),
                 modeFromScene = runningModeRecord.id == activeSceneSync.getActiveState()?.scopedRecords?.rmId,
                 eatReminderStartedAt = eatReminderState?.startedAt,
-                eatReminderEndsAt = eatReminderState?.endsAt
+                eatReminderEndsAt = eatReminderState?.endsAt,
+                smbState = smbState,
+                insulinDirection = insulinNow.direction,
+                insulinRateText = insulinNow.rateText,
+                insulinSmbText = insulinNow.smbText,
+                reservoirRangeMax = reservoirRangeMax,
+                tempTargetTotalDuration = tempTargetTotalDuration,
+                tempTargetFromScene = tempTargetFromScene
             )
         )
     }
@@ -1925,7 +2012,7 @@ class DataHandlerMobile(
 
     private suspend fun handleStepsCountBatch(events: List<EventData.ActionStepsRate>) {
         aapsLogger.debug(LTag.WEAR, "Steps count batch received: ${events.size} event(s)")
-        val rows = events.map { e ->
+        val rows = events.flatMap(StepWindows::expand).map { e ->
             SC(
                 duration = e.duration,
                 timestamp = e.timestamp,
@@ -1939,6 +2026,14 @@ class DataHandlerMobile(
             )
         }
         persistenceLayer.insertOrUpdateStepsCounts(rows)
+    }
+
+    // Chart only. An absolute temp carries its rate already. A percentage must always be
+    // converted using the effective profile at that exact point, including profile changes.
+    internal suspend fun TB.wearGraphRate(at: Long, profiles: ProfileFunction): Double? {
+        if (isAbsolute) return rate
+        val effective = profiles.getProfile(at) ?: return null
+        return convertedToAbsolute(at, effective)
     }
 
     private fun handleGetCustomWatchface(command: EventData.ActionGetCustomWatchface) {
@@ -1969,3 +2064,23 @@ class DataHandlerMobile(
  */
 internal fun RM.endTimeForWatch(): Long? =
     if (isTemporary() && duration < T.days(30).msecs()) timestamp + duration else null
+
+/**
+ * The most the pump can measure, as the range of the watch's reservoir bar, or -1 when it is not known
+ * (the watch then takes a usual reservoir size).
+ *
+ * A patch pump measures only up to [maxReading] (50 U for a pod), so that is the full bar. On AAPSClient
+ * the pump is the VirtualPump with the master's pump type, which the master sends with its configuration
+ * (`RunningConfiguration.applyCold`), so the same limit holds there, also below it. Without it the bar
+ * fell from full at "50+ U" to a quarter at 45 U.
+ *
+ * @param masterLimit on AAPSClient, the master's limit when its device status says the reservoir is
+ * above it ("50+ U"); else null. It comes first: the master knows its own pump.
+ * @param reservoir the insulin left. More than [maxReading] means the pump type here is not the
+ * master's (an older master, or the configuration did not arrive yet), so the limit is not known.
+ */
+internal fun reservoirRangeMaxForWatch(masterLimit: Double?, isPatchPump: Boolean, maxReading: Double, reservoir: Double): Double = when {
+    masterLimit != null                    -> masterLimit
+    isPatchPump && reservoir <= maxReading -> maxReading
+    else                                   -> -1.0
+}

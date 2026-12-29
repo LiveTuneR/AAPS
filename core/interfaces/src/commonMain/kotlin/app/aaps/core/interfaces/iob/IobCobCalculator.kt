@@ -40,6 +40,10 @@ interface IobCobCalculator {
 
     fun clearCache()
 
+    /** A user-requested database erase must not reuse a calculation from the old database. */
+    suspend fun withIdleForDatabaseReset(reset: suspend () -> Unit): Boolean
+    fun forgetClearedDatabase()
+
     /**
      * The BG data was loaded again, normally for a new BG.
      *

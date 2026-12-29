@@ -21,6 +21,9 @@ enum class ApexBooleanKey(
     override val hideParentScreenIfHidden: Boolean = false
 ) : BooleanPreferenceKey {
     LogInsulinChange("apex_log_insulin_change", true, R.string.setting_log_insulin_change, defaultedBySM = true),
+    RefillJournal("apex_read_refill_journal", false, R.string.apex_refill_choice,
+        R.string.apex_refill_summary, dependency = LogInsulinChange, exportable = false),
+    ShadowV4("apex_shadow_v4", false, R.string.apex_shadow_choice, R.string.apex_shadow_summary, exportable = false),
     LogBatteryChange("apex_log_battery_change", true, R.string.setting_log_battery_change, defaultedBySM = true),
     CalculateBatteryPercentage(
         "apex_calc_battery_percentage",

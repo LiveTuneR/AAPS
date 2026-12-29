@@ -192,6 +192,25 @@ class CgmSourceTransactionTest {
         assertThat(result.all()).hasSize(2)
     }
 
+    @Test
+    fun `older AiDEX records are inserted by their own timestamps and exact repeats are ignored`() = runTest {
+        val now = 1_700_000_000_000L
+        val times = listOf(now, now - 405 * 60_000L, now - 60_000L)
+        fun sample(time: Long) = createGlucoseValue(time, 120.0).copy(
+            sourceSensor = GlucoseValue.SourceSensor.AIDEX,
+            trendArrow = GlucoseValue.TrendArrow.NONE
+        )
+        for (time in times) {
+            val row = sample(time)
+            val inserted = CgmSourceTransaction(listOf(row), emptyList(), null).also { it.database = database }.run()
+            assertThat(inserted.inserted.single().timestamp).isEqualTo(time)
+            whenever(glucoseValueDao.findByTimestampAndSensor(time, GlucoseValue.SourceSensor.AIDEX)).thenReturn(row)
+            val repeated = CgmSourceTransaction(listOf(sample(time)), emptyList(), null).also { it.database = database }.run()
+            assertThat(repeated.all()).isEmpty()
+            verify(glucoseValueDao).insertNewEntry(row)
+        }
+    }
+
     private fun createGlucoseValue(
         timestamp: Long,
         value: Double,

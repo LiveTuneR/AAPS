@@ -97,6 +97,22 @@ internal class GraphViewModelTest {
         assertThat(range.second).isAtLeast(now)
     }
 
+    @Test fun outlierTimestampsCannotStretchTheAxisOrReplaceHistory() = runTest {
+        val now = 1_798_000_000_000L
+        val page = now - 9 * 86_400_000L
+        whenever(dateUtil.now()).thenReturn(now)
+        val points = listOf(Long.MIN_VALUE, 0L, page - 60_000L, now, Long.MAX_VALUE).map {
+            BgDataPoint(timestamp = it, value = 5.0, range = BgRange.IN_RANGE, type = BgType.IOB_PREDICTION)
+        }
+        whenever(cache.bgReadingsFlow).thenReturn(MutableStateFlow(points))
+        whenever(cache.bucketedDataFlow).thenReturn(MutableStateFlow(emptyList()))
+        whenever(cache.predictionsFlow).thenReturn(MutableStateFlow(emptyList()))
+        whenever(cache.timeRangeFlow).thenReturn(MutableStateFlow(TimeRange(page - 86_400_000L, page, page)))
+        whenever(graphConfigRepository.graphConfigFlow).thenReturn(MutableStateFlow(GraphConfig()))
+        val vm = GraphViewModel(cache, false, graphConfigRepository, aapsLogger, preferences, dateUtil, rh)
+        assertThat(vm.derivedTimeRange.filterNotNull().first()).isEqualTo((page - 60_000L) to page)
+    }
+
     @Test
     fun `chart config reflects the high and low mark preferences`() {
         val config = sut.chartConfigFlow.value

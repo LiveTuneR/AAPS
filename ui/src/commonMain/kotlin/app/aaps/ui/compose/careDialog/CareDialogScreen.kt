@@ -260,6 +260,7 @@ internal fun CareDialogContent(
                             folded = !uiState.bgIsPrimary,
                             modifier = itemModifier
                         )
+                        if (eventType == CareportalEventType.BGCHECK) MeterButton()
                     }
 
                     // Duration Section

@@ -5,6 +5,25 @@ import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
 
 class SignatureVerifierPluginTest : TestBase() {
+    @Test fun overlappingAndFailedRefreshesCannotFloodTheHandler() {
+        val gate = CertificateRefreshAttempts()
+        assertThat(gate.begin(0L)).isTrue()
+        assertThat(gate.begin(90_000L)).isFalse()
+        gate.finish(100_000L)
+        assertThat(gate.begin(159_999L)).isFalse()
+        assertThat(gate.begin(160_000L)).isTrue()
+        gate.finish(160_000L)
+        assertThat(gate.begin(2L)).isTrue()
+    }
+
+    @Test fun twentyMinutesOfUnsuccessfulOneSecondChecksGetTwentyAttempts() {
+        val gate = CertificateRefreshAttempts()
+        val calls = (0L until 1200L).count {
+            val now = it * 1000L
+            gate.begin(now).also { started -> if (started) gate.finish(now) }
+        }
+        assertThat(calls).isEqualTo(20)
+    }
 
     @Suppress("SameParameterValue")
     private fun singleCharUnMap(shortHash: String): String {

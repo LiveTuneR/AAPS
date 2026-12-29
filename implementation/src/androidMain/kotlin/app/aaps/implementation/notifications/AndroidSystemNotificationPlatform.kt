@@ -54,6 +54,7 @@ class AndroidSystemNotificationPlatform(
 
     /** instanceKey of the alarm currently owning [AlarmSoundPlayer.OWNER_INTERNAL], null when silent. */
     private var soundingKey: Int? = null
+    private var soundingTone: AlarmSound? = null
 
     private var dismissCallback: ((Int) -> Unit)? = null
 
@@ -118,15 +119,17 @@ class AndroidSystemNotificationPlatform(
     override fun setAudibleAlarm(instanceKey: Int?, sound: AlarmSound?) {
         if (instanceKey == null || sound == null) {
             if (soundingKey != null) {
-                soundingKey = null
                 alarmSoundPlayer().stop(AlarmSoundPlayer.OWNER_INTERNAL)
+                soundingKey = null
+                soundingTone = null
             }
             return
         }
-        // Called again with the same key means "keep playing" - restarting would reset the ramp.
-        if (instanceKey != soundingKey) {
-            soundingKey = instanceKey
+        // Repeated text changes should not restart the ramp. A new tone must take effect.
+        if (instanceKey != soundingKey || sound != soundingTone) {
             alarmSoundPlayer().play(sound, AlarmSoundPlayer.OWNER_INTERNAL)
+            soundingKey = instanceKey
+            soundingTone = sound
         }
     }
 
@@ -146,7 +149,6 @@ class AndroidSystemNotificationPlatform(
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun ensureStarted() {
         if (started) return
-        started = true
 
         notificationManager.createNotificationChannel(
             NotificationChannel(NotificationManager.CHANNEL_ID, context.getString(R.string.notifications_channel_name), AndroidNotificationManager.IMPORTANCE_HIGH)
@@ -157,6 +159,7 @@ class AndroidSystemNotificationPlatform(
             context.registerReceiver(dismissReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else
             context.registerReceiver(dismissReceiver, filter)
+        started = true
 
         aapsLogger.debug(LTag.NOTIFICATION, "Notification channel and dismiss receiver ready")
     }

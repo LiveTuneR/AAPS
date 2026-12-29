@@ -90,6 +90,31 @@ internal class APSResultExtensionTest {
     }
 
     @Test
+    fun damagedHistoryCannotDiscardAdjacentResultsOrInjectDefaults() {
+        for (algorithm in supportedDomain) {
+            fun row() = FakeApsResult(algorithm).toDb()
+            val before = row().apply { timestamp = 1000L }
+            val broken = row().apply { currentTempJson = "{" }
+            val after = row().apply { timestamp = 3000L }
+            val rows = listOf(before, broken, after).mapNotNull { it.fromDbOrNull { FakeApsResult() } }
+            assertEquals(listOf(1000L,3000L), rows.map { it.date })
+            assertNull(row().apply { resultJson = "not json" }.fromDbOrNull { FakeApsResult() })
+            assertFailsWith<IllegalStateException> { before.fromDbOrNull { error("provider failed") } }
+        }
+    }
+
+    @Test
+    fun acceptsUnknownNestedFieldsButRejectsMissingRequiredValues() {
+        for (algorithm in supportedDomain) {
+            val row = FakeApsResult(algorithm).toDb()
+            row.currentTempJson = """{"duration":10,"rate":0.0,"minutesrunning":null,"newField":true}"""
+            assertEquals(10, row.fromDbOrNull { FakeApsResult() }?.currentTemp?.duration)
+            row.currentTempJson = """{"duration":10}"""
+            assertNull(row.fromDbOrNull { FakeApsResult() })
+        }
+    }
+
+    @Test
     fun unreadableGlucoseStatusLosesOnlyThatField() {
         val stored = FakeApsResult(APSResult.Algorithm.SMB, GlucoseStatusSMB(glucose = 146.0)).toDb()
         stored.glucoseStatusJson = """{"delta":1.0}""" // "glucose" is required

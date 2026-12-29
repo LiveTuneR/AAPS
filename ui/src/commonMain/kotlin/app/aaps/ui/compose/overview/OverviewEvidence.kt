@@ -29,31 +29,55 @@ internal data class OverviewEvidence(
 private const val HOUR_MS = 3_600_000L
 
 /** Only observed graph points contribute to the timeline. No expected sampling rate is assumed. */
-internal fun overviewEvidence(readings: List<BgDataPoint>, buckets: List<BgDataPoint>, now: Long): OverviewEvidence {
-    val start = now - 24 * HOUR_MS
-    fun eligible(point: BgDataPoint) =
-        point.timestamp > 0 && point.timestamp > start && point.timestamp <= now && point.value.isFinite() && point.value > 0
+internal fun overviewEvidence(readings: List<BgDataPoint>, buckets: List<BgDataPoint>, now: Long) =
+    OverviewTimeline(readings, buckets).at(now)
 
-    val actual = readings.filter { it.type == BgType.REGULAR && !it.filledGap && eligible(it) }.sortedBy { it.timestamp }
-    val hours = MutableList(24) { false }
-    var previous: Long? = null
-    var longest: ReadingInterval? = null
-    var count = 0
-    for (point in actual) {
-        val time = point.timestamp
-        val last = previous
-        if (time == last) continue
-        count++
-        // Closed on the right, like the complete (start, now] window.
-        hours[((time - start - 1) / HOUR_MS).toInt()] = true
-        val old = longest
-        if (last != null && (old == null || time - last > old.end - old.start)) longest = ReadingInterval(last, time)
-        previous = time
+/** Reuse the sorted readings between clock ticks. Time bounds are recalculated on every tick. */
+internal class OverviewTimeline(readings: List<BgDataPoint>, buckets: List<BgDataPoint>) {
+    private fun valid(point: BgDataPoint) = point.timestamp > 0 && point.value.isFinite() && point.value > 0
+    private val regular = readings.filter { it.type == BgType.REGULAR && !it.filledGap && valid(it) }.sortedBy { it.timestamp }
+    private val grid = buckets.filter { it.type == BgType.BUCKETED && valid(it) }.sortedByDescending { it.timestamp }
+
+    fun at(now: Long): OverviewEvidence {
+        val start = now - 24 * HOUR_MS
+        val hours = MutableList(24) { false }
+        var latest: BgDataPoint? = null
+        var conflicting = false
+        var longest: ReadingInterval? = null
+        var count = 0
+        for (point in regular) {
+            val time = point.timestamp
+            if (time <= start) continue
+            if (time > now) break
+            val last = latest
+            if (last != null && time == last.timestamp) {
+                if (point.value != last.value) conflicting = true
+                latest = point
+                continue
+            }
+            conflicting = false
+            count++
+            hours[((time - start - 1) / HOUR_MS).toInt()] = true
+            val old = longest
+            if (last != null && (old == null || time - last.timestamp > old.end - old.start))
+                longest = ReadingInterval(last.timestamp, time)
+            latest = point
+        }
+        return OverviewEvidence(count, hours, longest, latest.takeUnless { conflicting }, conflicting,
+            grid.firstOrNull { it.timestamp > start && it.timestamp <= now })
     }
-    val latest = actual.lastOrNull()
-    val conflicting = latest != null && actual.any { it.timestamp == latest.timestamp && it.value != latest.value }
-    val grid = buckets.filter { it.type == BgType.BUCKETED && eligible(it) }.maxByOrNull { it.timestamp }
-    return OverviewEvidence(count, hours, longest, latest.takeUnless { conflicting }, conflicting, grid)
+}
+
+internal data class SensorTiming(val reading: Long, val input: Long, val calculated: Long) {
+    val newerThanCalculation get() = reading > calculated
+}
+
+// These are measurement timestamps. They cannot establish when a delayed sample reached the phone.
+internal fun OverviewEvidence.sensorTiming(input: Long, calculated: Long, now: Long): SensorTiming? {
+    val reading = lastReading?.timestamp ?: return null
+    if (conflictingLatest || input !in 1..calculated || calculated > now || reading !in 1..now ||
+        now - input > 420_000L || now - reading > 420_000L) return null
+    return SensorTiming(reading, input, calculated)
 }
 
 /** A basal graph is a step series. Show its value only inside the covered time range. */

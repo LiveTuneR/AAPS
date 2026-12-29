@@ -61,6 +61,9 @@ interface CalculationWorkflow {
      */
     suspend fun awaitCalculationIdle(job: String, timeout: Duration): Boolean
 
+    /** A manual database reset must be exclusive with all calculations, including predictions. */
+    suspend fun withIdleForDatabaseReset(timeout: Duration, reset: suspend () -> Unit): Boolean
+
     /**
      * Keeps the device awake until the returned handle is released, but never longer than [timeout].
      * Null when the platform has no wake lock.

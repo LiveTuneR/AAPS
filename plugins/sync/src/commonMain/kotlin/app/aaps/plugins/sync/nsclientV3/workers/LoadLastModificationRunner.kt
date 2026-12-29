@@ -7,6 +7,7 @@ import app.aaps.core.interfaces.nsclient.NSClientRepository
 import app.aaps.core.objects.workflow.WorkOutcome
 
 import app.aaps.plugins.sync.nsclientV3.NSClientV3Plugin
+import app.aaps.plugins.sync.nsclientV3.loadFailure
 import dev.zacsweers.metro.Inject
 
 /**
@@ -30,10 +31,7 @@ class LoadLastModificationRunner(
             nsClientV3Plugin.newestDataOnServer = lm
             aapsLogger.debug(LTag.NSCLIENT, "LAST MODIFIED: ${nsClientV3Plugin.newestDataOnServer}")
         } catch (error: Exception) {
-            aapsLogger.error(LTag.NSCLIENT, "Error: ", error)
-            nsClientRepository.addLog("◄ ERROR", error.message)
-            nsClientV3Plugin.lastOperationError = error.message
-            return WorkOutcome.Failure(error.message ?: "error")
+            return nsClientV3Plugin.loadFailure("LastModification", error, aapsLogger, nsClientRepository)
         }
         nsClientV3Plugin.lastOperationError = null
         return WorkOutcome.Success

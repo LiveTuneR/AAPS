@@ -51,7 +51,10 @@ class TriggerWifiSsid(
             aapsLogger.debug(LTag.AUTOMATION, "Ready for execution: " + friendlyDescription())
             return true
         }
-        if (eventNetworkChange.wifiConnected && comparator.value.check(eventNetworkChange.ssid, ssid.value)) {
+        // Empty or redacted names are not ordered strings. Comparing them can run an
+        // automation while the phone cannot determine which network it has joined.
+        if (eventNetworkChange.wifiConnected && eventNetworkChange.hasKnownSsid && ssid.value.isNotBlank() &&
+            comparator.value.check(eventNetworkChange.ssid, ssid.value)) {
             aapsLogger.debug(LTag.AUTOMATION, "Ready for execution: " + friendlyDescription())
             return true
         }

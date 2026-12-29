@@ -91,6 +91,8 @@ class TirCalculatorImpl(
         val bgReadings = persistenceLayer.getBgReadingsDataFromTimeToTime(startTime, endTime, true)
         val result = LongSparseArray<TIR>()
         for (bg in bgReadings) {
+            // Room BETWEEN also returns exactly midnight, which belongs to the next day.
+            if (bg.timestamp >= endTime) continue
             val midnight = MidnightTime.before(bg.timestamp, SystemTimeZone.current())
             var tir = result[midnight]
             if (tir == null) {

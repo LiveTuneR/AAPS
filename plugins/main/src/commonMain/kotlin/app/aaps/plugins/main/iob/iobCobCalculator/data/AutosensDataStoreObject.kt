@@ -5,6 +5,7 @@ import androidx.collection.size
 import app.aaps.core.data.configuration.Constants
 import app.aaps.core.data.iob.InMemoryGlucoseValue
 import app.aaps.core.data.model.GV
+import app.aaps.core.data.model.SourceSensor
 import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.aps.AutosensData
 import app.aaps.core.interfaces.aps.AutosensDataStore
@@ -405,6 +406,9 @@ class AutosensDataStoreObject : AutosensDataStore {
         return lastFound
     }
 
+    private fun commonSource(newer: GV, older: GV): SourceSensor =
+        if (newer.sourceSensor == older.sourceSensor) newer.sourceSensor else SourceSensor.UNKNOWN
+
     private fun createBucketedDataRecalculated(aapsLogger: AAPSLogger, dateUtil: DateUtil) {
         // One read of the property, then work on the local - see the note on [findNewer].
         val readings = bgReadings
@@ -445,11 +449,19 @@ class AutosensDataStoreObject : AutosensDataStore {
             currentTime -= T.mins(5).msecs()
             bucket
         } else null
+        // The DAO and the grid are both newest-first. Walk the input once instead of scanning it
+        // from both ends for every five-minute bucket (over 800k lookups for a 34h minute stream).
+        var index = 0
         while (true) {
-            // test if current value is older than current time
-            val newer = findNewer(currentTime)
-            val older = findOlder(currentTime)
-            if (newer == null || older == null) break
+            while (index < readings.size && readings[index].timestamp > currentTime) index++
+            val older = readings.getOrNull(index) ?: break
+            val newer = when {
+                older.timestamp != currentTime -> readings.getOrNull(index - 1) ?: break
+                // Preserve findNewer's tie choice at index zero. A second source can have
+                // the same timestamp. Do not silently change the selected source on upgrade.
+                index == 0 && readings[1].timestamp == currentTime -> readings[1]
+                else -> older
+            }
             if (older.timestamp == newer.timestamp) { // direct hit
                 newBucketedData.add(InMemoryGlucoseValue.fromGv(newer))
             } else {
@@ -458,7 +470,8 @@ class AutosensDataStoreObject : AutosensDataStore {
                 val timeDiffToOlder = currentTime - older.timestamp
                 val filledGap = min(timeDiffToOlder, timeDiffToNew) > T.secs(IRREGULAR_DATA_SEC).msecs()
                 val currentBg = newer.value - timeDiffToNew.toDouble() / (newer.timestamp - older.timestamp) * bgDelta
-                val newBgReading = InMemoryGlucoseValue(currentTime, currentBg.roundToLong().toDouble(), filledGap = filledGap, sourceSensor = lastBg.sourceSensor)
+                val newBgReading = InMemoryGlucoseValue(currentTime, currentBg.roundToLong().toDouble(), filledGap = filledGap,
+                    sourceSensor = commonSource(newer, older))
                 newBucketedData.add(newBgReading)
             }
             currentTime -= T.mins(5).msecs()
@@ -477,7 +490,6 @@ class AutosensDataStoreObject : AutosensDataStore {
             bucketedData = null
             return
         }
-        val lastBg = readings[0]
         val bData: MutableList<InMemoryGlucoseValue> = ArrayList()
         bData.add(InMemoryGlucoseValue.fromGv(readings[0]))
         aapsLogger.debug(LTag.AUTOSENS) { "Adding. bgTime: ${dateUtil.toISOString(readings[0].timestamp)} lastBgTime: none-first-value ${readings[0]}" }
@@ -497,7 +509,8 @@ class AutosensDataStoreObject : AutosensDataStore {
                         j++
                         val gapDelta = readings[i].value - lastBgValue
                         val nextBg = lastBgValue + 5.0 / elapsedMinutes * gapDelta
-                        val newBgReading = InMemoryGlucoseValue(nextBgTime, nextBg.roundToLong().toDouble(), filledGap = true, sourceSensor = lastBg.sourceSensor)
+                        val newBgReading = InMemoryGlucoseValue(nextBgTime, nextBg.roundToLong().toDouble(), filledGap = true,
+                            sourceSensor = commonSource(readings[i - 1], readings[i]))
                         bData.add(newBgReading)
                         aapsLogger.debug(LTag.AUTOSENS) { "Adding. bgTime: ${dateUtil.toISOString(bgTime)} lastBgTime: ${dateUtil.toISOString(lastBgTime)} $newBgReading" }
                         elapsedMinutes -= 5
@@ -505,20 +518,28 @@ class AutosensDataStoreObject : AutosensDataStore {
                         lastBgTime = nextBgTime
                     }
                     j++
-                    val newBgReading = InMemoryGlucoseValue(bgTime, readings[i].value, sourceSensor = lastBg.sourceSensor)
+                    val newBgReading = InMemoryGlucoseValue(bgTime, readings[i].value, sourceSensor = readings[i].sourceSensor)
                     bData.add(newBgReading)
                     aapsLogger.debug(LTag.AUTOSENS) { "Adding. bgTime: ${dateUtil.toISOString(bgTime)} lastBgTime: ${dateUtil.toISOString(lastBgTime)} $newBgReading" }
                 }
 
                 abs(elapsedMinutes) > 2 -> {
                     j++
-                    val newBgReading = InMemoryGlucoseValue(bgTime, readings[i].value, sourceSensor = lastBg.sourceSensor)
+                    val newBgReading = InMemoryGlucoseValue(bgTime, readings[i].value, sourceSensor = readings[i].sourceSensor)
                     bData.add(newBgReading)
                     aapsLogger.debug(LTag.AUTOSENS) { "Adding. bgTime: ${dateUtil.toISOString(bgTime)} lastBgTime: ${dateUtil.toISOString(lastBgTime)} $newBgReading" }
                 }
 
                 else                    -> {
-                    bData[j].value = (bData[j].value + readings[i].value) / 2
+                    // A reading at the sensor floor may mean LOW. Averaging it with a second
+                    // value (e.g. 39 and 100) would manufacture a plausible-looking 69.5.
+                    // Preserve the actual low sample including its source, never rewrite the DB.
+                    val next = readings[i]
+                    if (next.value <= 39.0 || bData[j].value <= 39.0) {
+                        if (next.value < bData[j].value) bData[j] = InMemoryGlucoseValue.fromGv(next)
+                    } else {
+                        bData[j].value = (bData[j].value + next.value) / 2
+                    }
                 }
             }
         }

@@ -30,17 +30,12 @@ internal object ReviewNotes {
     @Synchronized
     fun update(context: Context, key: String, tag: MealTag): Map<String, MealTag> {
         val next = read(context).toMutableMap()
+        if ((next[key] ?: MealTag.UNKNOWN) == tag) return next
         if (tag == MealTag.UNKNOWN) next.remove(key) else next[key] = tag
-        val file = notes(context)
-        val output = file.startWrite()
-        try {
+        notes(context).replaceReview { output ->
             val props = Properties()
             next.forEach { (k, v) -> props.setProperty(k, v.name) }
             props.store(output, null)
-            file.finishWrite(output)
-        } catch (e: Exception) {
-            file.failWrite(output)
-            throw e
         }
         return read(context).also { check(it == next) }
     }

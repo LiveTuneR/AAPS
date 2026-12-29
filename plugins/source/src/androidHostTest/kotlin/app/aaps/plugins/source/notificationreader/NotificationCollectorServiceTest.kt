@@ -32,7 +32,7 @@ import org.robolectric.annotation.Config
 /**
  * Robolectric test for [NotificationCollectorService]. The service is instantiated directly (its
  * onCreate uses AndroidInjection, which is unavailable in tests), the injected fields are set, and
- * the private parser/deduplicator are replaced with mocks so onNotificationPosted can be driven.
+ * a stub parser supplies the reading. The real deduplicator receives the stored timestamps.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -44,7 +44,6 @@ class NotificationCollectorServiceTest {
     private val profileFunction: ProfileFunction = mock()
     private val preferences: Preferences = mock()
     private val parser: NotificationParser = mock()
-    private val deduplicator: GlucoseDeduplicator = mock()
 
     private lateinit var service: NotificationCollectorService
 
@@ -57,7 +56,9 @@ class NotificationCollectorServiceTest {
         service.profileFunction = profileFunction
         service.preferences = preferences
         setPrivate("parser", parser)
-        setPrivate("deduplicator", deduplicator)
+        setPrivate("parserConfig", packageConfig)
+        whenever(preferences.get(app.aaps.core.keys.StringNonKey.NotificationReaderDedupState)).thenReturn("")
+        whenever(packageConfig.intervalForPackage(any(), any())).thenReturn(300_000L)
         whenever(plugin.packageConfig).thenReturn(packageConfig)
         whenever(profileFunction.getUnits()).thenReturn(GlucoseUnit.MGDL)
     }
@@ -88,7 +89,6 @@ class NotificationCollectorServiceTest {
         whenever(packageConfig.isSupportedPackage(any())).thenReturn(true)
         whenever(plugin.isEnabled()).thenReturn(true)
         whenever(parser.extractGlucose(any(), any(), any())).thenReturn(NotificationParser.GlucoseResult(100, SourceSensor.DEXCOM_UNKNOWN))
-        whenever(deduplicator.process(any(), any())).thenReturn(true)
         runBlocking {
             whenever(persistenceLayer.insertCgmSourceData(anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()))
                 .thenReturn(PersistenceLayer.TransactionResult())
@@ -110,6 +110,7 @@ class NotificationCollectorServiceTest {
 
     @Test
     fun `unsupported package is ignored`() {
+        whenever(plugin.isEnabled()).thenReturn(true)
         whenever(packageConfig.isSupportedPackage(any())).thenReturn(false)
 
         service.onNotificationPosted(sbn("com.foo"))
@@ -176,7 +177,8 @@ class NotificationCollectorServiceTest {
         whenever(packageConfig.isSupportedPackage(any())).thenReturn(true)
         whenever(plugin.isEnabled()).thenReturn(true)
         whenever(parser.extractGlucose(any(), any(), any())).thenReturn(NotificationParser.GlucoseResult(100, SourceSensor.DEXCOM_UNKNOWN))
-        whenever(deduplicator.process(any(), any())).thenReturn(false)
+        whenever(preferences.get(app.aaps.core.keys.StringNonKey.NotificationReaderDedupState))
+            .thenReturn("""[{"p":"com.foo","t":${System.currentTimeMillis()},"i":300000}]""")
 
         service.onNotificationPosted(sbn("com.foo"))
 

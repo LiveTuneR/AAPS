@@ -55,11 +55,13 @@ import app.aaps.database.entities.TemporaryTarget
 import app.aaps.database.entities.TherapyEvent
 import app.aaps.database.entities.UserEntry
 import app.aaps.database.persistence.converters.fromDb
+import app.aaps.database.persistence.converters.fromDbOrNull
 import app.aaps.database.persistence.converters.toDb
 import app.aaps.database.transactions.CancelCurrentTemporaryRunningModeIfAnyTransaction
 import app.aaps.database.transactions.CancelCurrentTemporaryTargetIfAnyTransaction
 import app.aaps.database.transactions.CancelProfileSwitchTransaction
 import app.aaps.database.transactions.CancelRunningModeTransaction
+import app.aaps.database.transactions.ChangeRecordsEndTransaction
 import app.aaps.database.transactions.CancelTherapyEventTransaction
 import app.aaps.database.transactions.CgmSourceTransaction
 import app.aaps.database.transactions.ConfirmTemporaryIdsTransaction
@@ -912,6 +914,19 @@ class PersistenceLayerImpl(
         }
     }
 
+    override suspend fun restoreMissingGlucoseValues(glucoseValues: List<GV>) = withContext(aapsIoDispatcher) {
+        val saved = repository.runTransactionForResultSuspend(
+            CgmSourceTransaction(glucoseValues.map { it.toDb() }, emptyList(), null, fillGapsOnly = true)
+        )
+        if (saved.historyConflicts > 0) {
+            aapsLogger.warn(LTag.DATABASE, "Full sync kept ${saved.historyConflicts} existing CGM records")
+        }
+        PersistenceLayer.TransactionResult<GV>().also { result ->
+            saved.inserted.mapTo(result.inserted) { it.fromDb() }
+            saved.updatedNsId.mapTo(result.updatedNsId) { it.fromDb() }
+        }
+    }
+
     override suspend fun updateGlucoseValuesNsIds(glucoseValues: List<GV>): PersistenceLayer.TransactionResult<GV> = withContext(aapsIoDispatcher) {
         try {
             val result = repository.runTransactionForResultSuspend(UpdateNsIdGlucoseValueTransaction(glucoseValues.asSequence().map { it.toDb() }.toList()))
@@ -1331,6 +1346,21 @@ class PersistenceLayerImpl(
             throw e
         }
     }
+
+    override suspend fun changeRecordsEnd(temporaryTargetId: Long?, profileSwitchId: Long?, runningModeId: Long?, therapyEventId: Long?, end: Long): Int =
+        withContext(aapsIoDispatcher) {
+            try {
+                val result = repository.runTransactionForResultSuspend(
+                    ChangeRecordsEndTransaction(temporaryTargetId, profileSwitchId, runningModeId, therapyEventId, end, dateUtil.now())
+                )
+                val changed = result.temporaryTargets.size + result.profileSwitches.size + result.runningModes.size + result.therapyEvents.size
+                aapsLogger.debug(LTag.DATABASE, "Moved the end of $changed records to $end")
+                changed
+            } catch (e: Exception) {
+                aapsLogger.error(LTag.DATABASE, "Error while moving the end of records", e)
+                throw e
+            }
+        }
 
     override suspend fun syncNsRunningModes(runningModes: List<RM>, doLog: Boolean): PersistenceLayer.TransactionResult<RM> = withContext(aapsIoDispatcher) {
         try {
@@ -2498,6 +2528,10 @@ class PersistenceLayerImpl(
                 aapsLogger.debug(LTag.DATABASE, "Updated Food $it")
                 transactionResult.updated.add(it.fromDb())
             }
+            result.updatedNsId.forEach {
+                aapsLogger.debug(LTag.DATABASE, "Updated nsId of Food from its echo $it")
+                transactionResult.updatedNsId.add(it.fromDb())
+            }
             log(ueValues)
             transactionResult
         } catch (e: Exception) {
@@ -2641,11 +2675,18 @@ class PersistenceLayerImpl(
     }
 
     override suspend fun getApsResultCloseTo(timestamp: Long): APSResult? = withContext(aapsIoDispatcher) {
-        repository.getApsResultCloseTo(timestamp)?.fromDb(apsResultProvider)
+        repository.getApsResultCloseTo(timestamp)?.let { row ->
+            row.fromDbOrNull(apsResultProvider).also {
+                if (it == null) aapsLogger.warn(LTag.DATABASE, "Unreadable APS result at ${row.timestamp}")
+            }
+        }
     }
 
     override suspend fun getApsResults(start: Long, end: Long): List<APSResult> = withContext(aapsIoDispatcher) {
-        repository.getApsResults(start, end).map { it.fromDb(apsResultProvider) }
+        val rows = repository.getApsResults(start, end)
+        val results = rows.mapNotNull { it.fromDbOrNull(apsResultProvider) }
+        if (results.size != rows.size) aapsLogger.warn(LTag.DATABASE, "Skipped ${rows.size - results.size} unreadable APS results")
+        results
     }
 
     override suspend fun getVariableSensitivities(start: Long, end: Long): List<PersistenceLayer.VariableSensitivity> = withContext(aapsIoDispatcher) {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_sms_short_title">Короткие подтверждения по SMS</string>
+    <string name="apex9_sms_short_detail">Без дополнительного статуса помпы при успехе. Ответ на запрос статуса, сообщения об ошибках и остановке болюса остаются подробными.</string>
+</resources>

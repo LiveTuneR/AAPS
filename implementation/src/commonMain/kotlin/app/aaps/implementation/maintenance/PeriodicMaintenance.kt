@@ -14,7 +14,9 @@ import app.aaps.implementation.maintenance.PeriodicMaintenance.Companion.MAX_CUT
 import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -62,11 +64,37 @@ class PeriodicMaintenance(
      * One pass. Safe to call from any platform and at any interval - every step decides for itself
      * whether it is due, so calling more often than needed does no extra work.
      */
-    suspend fun runOnce() {
+    suspend fun runOnce(): Boolean {
         localAlertUtils.shortenSnoozeInterval()
         localAlertUtils.checkStaleBGAlert()
-        maintenance.deleteLogs(KEEP_LOG_FILES)
+        val inspected = inspectStorageIfDue()
         cleanupDatabase()
+        return inspected
+    }
+
+    private val inspectionLock = Mutex()
+    private var lastInspection: Long? = null
+    private val cleanupLock = Mutex()
+    private var cleanupFailureAt: Long? = null
+
+    // Only storage and WorkManager statistics share this cadence. Never throttle sensor alarms.
+    private fun inspectStorageIfDue(): Boolean {
+        if (!inspectionLock.tryLock()) return false
+        try {
+            val now = dateUtil.now()
+            if (lastInspection?.let { now - it in 0L until T.mins(30).msecs() } == true) return false
+            try {
+                maintenance.deleteLogs(KEEP_LOG_FILES)
+                lastInspection = now
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                aapsLogger.error(LTag.CORE, "Log retention failed", error)
+            }
+            return true
+        } finally {
+            inspectionLock.unlock()
+        }
     }
 
     /**
@@ -96,14 +124,26 @@ class PeriodicMaintenance(
      * cleanup would stop until real time caught up with it.
      */
     private suspend fun cleanupDatabase() {
-        val now = dateUtil.now()
-        val lastRun = preferences.get(LongNonKey.LastCleanupRun)
-        if (lastRun < now - T.days(1).msecs() || lastRun > now) {
+        if (!cleanupLock.tryLock()) return
+        try {
+            val now = dateUtil.now()
+            if (cleanupFailureAt?.let { now - it in 0L until T.mins(30).msecs() } == true) return
+            val lastRun = preferences.get(LongNonKey.LastCleanupRun)
+            if (lastRun in (now - T.days(1).msecs())..now) return
             val cutoff = nextCutoff(now, lastRun)
             val result = persistenceLayer.cleanupDatabase(cutoff, deleteTrackedChanges = false)
             aapsLogger.debug(LTag.CORE, "Cleanup result: $result")
-            preferences.put(LongNonKey.LastCleanupRun, now)
             preferences.put(LongNonKey.LastCleanupCutoff, cutoff)
+            preferences.put(LongNonKey.LastCleanupRun, now)
+            cleanupFailureAt = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            // A failed housekeeping operation must not skip the pump checks later in KeepAlive.
+            cleanupFailureAt = dateUtil.now()
+            aapsLogger.error(LTag.CORE, "Database cleanup deferred", failure)
+        } finally {
+            cleanupLock.unlock()
         }
     }
 
@@ -119,13 +159,18 @@ class PeriodicMaintenance(
      * After a long pause the old data is removed over the next days instead of at once. That only
      * keeps a little more data for a while.
      */
-    private fun nextCutoff(now: Long, lastRun: Long): Long {
+    private suspend fun nextCutoff(now: Long, lastRun: Long): Long {
         val wanted = now - T.days(KEEP_DAYS).msecs()
         // Before LastCleanupCutoff existed, the last cutoff was lastRun - KEEP_DAYS.
-        // With neither (first run on a new install) there is no history to protect.
+        // A restored database may have neither preference. Anchor the very first pass to its
+        // records too. A single stream stamped after a clock jump must not erase the others.
         val lastCutoff = preferences.get(LongNonKey.LastCleanupCutoff).takeIf { it != 0L }
             ?: lastRun.takeIf { it != 0L }?.let { it - T.days(KEEP_DAYS).msecs() }
-            ?: return wanted
+            ?: return listOfNotNull(
+                persistenceLayer.getLastGlucoseValue()?.timestamp,
+                persistenceLayer.getNewestBolus()?.timestamp,
+                persistenceLayer.getNewestCarbs()?.timestamp
+            ).filter { it in 1..now }.minOrNull()?.let { it - T.days(KEEP_DAYS).msecs() } ?: wanted
         val limit = lastCutoff + MAX_CUTOFF_STEP.inWholeMilliseconds
         if (wanted > limit) {
             aapsLogger.warn(LTag.CORE, "Cleanup cutoff limited to ${dateUtil.dateAndTimeString(limit)}, clock may have jumped forward. Wanted ${dateUtil.dateAndTimeString(wanted)}")

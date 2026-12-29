@@ -4,6 +4,8 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.workflow.CalculationWakeLock
 import app.aaps.core.interfaces.workflow.CalculationWorkflow.Companion.MAIN_CALCULATION
+import app.aaps.core.interfaces.workflow.CalculationWorkflow.ProgressData
+import app.aaps.core.objects.workflow.CalculationSignalsImpl
 import app.aaps.core.objects.workflow.WorkOutcome
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -181,6 +183,44 @@ class CoroutineCalculationExecutorTest {
         scope.cancel()
     }
 
+    @Test
+    fun `a reset also waits for a replaced prepare that is still releasing its data`() = realTime {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        prepareBody = { generation ->
+            if (generation == 1L) {
+                withContext(NonCancellable) {
+                    started.complete(Unit)
+                    release.await()
+                }
+            }
+        }
+        try {
+            sut.start(MAIN_CALCULATION, 1, runPost = false)
+            withTimeout(5.seconds) { started.await() }
+            sut.start(MAIN_CALCULATION, 2, runPost = true)
+            assertTrue(sut.awaitIdle(MAIN_CALCULATION, 5.seconds))
+            assertFalse(sut.awaitAllIdle(50.milliseconds))
+        } finally {
+            release.complete(Unit)
+        }
+        assertTrue(sut.awaitAllIdle(5.seconds))
+        awaitNoWakeLockHeld()
+    }
+
+    @Test
+    fun `a prediction only job also prevents a reset`() = realTime {
+        val release = CompletableDeferred<Unit>()
+        postBody = { release.await(); WorkOutcome.Success }
+        try {
+            sut.startPostOnly("update_predictions", 12)
+            assertFalse(sut.awaitAllIdle(50.milliseconds))
+        } finally {
+            release.complete(Unit)
+        }
+        assertTrue(sut.awaitAllIdle(5.seconds))
+    }
+
     /**
      * The regression. Two starts under one name: once the second has taken the name, the first must
      * report stopped - otherwise both keep running and both keep emitting.
@@ -209,6 +249,51 @@ class CoroutineCalculationExecutorTest {
         sut.stop(MAIN_CALCULATION, "test")
 
         assertTrue(check())
+    }
+
+    @Test
+    fun `cancellation returns a partially drawn graph to idle once`() = realTime {
+        val signals = CalculationSignalsImpl()
+        val run = CalculationProgress().begin(MAIN_CALCULATION, signals)
+        val entered = CompletableDeferred<Unit>()
+        val finished = AtomicInt(0)
+        prepareBody = {
+            run.emitProgress(ProgressData.IOB_COB_OREF, 100)
+            entered.complete(Unit)
+            awaitCancellation()
+        }
+        sut.start(MAIN_CALCULATION, 1, runPost = true) {
+            finished.addAndFetch(1)
+            run.finish()
+        }
+        withTimeout(5.seconds) { entered.await() }
+        assertTrue(signals.progress.value in 1..99)
+        sut.stop(MAIN_CALCULATION, "cancel")
+        assertEquals(1, finished.load())
+        assertEquals(100, signals.progress.value)
+        run.emitProgress(ProgressData.IOB_COB_OREF, 50)
+        assertEquals(100, signals.progress.value)
+    }
+
+    @Test
+    fun `late finish and late progress do not change a replacement or another window`() {
+        val progress = CalculationProgress()
+        val main = CalculationSignalsImpl()
+        val other = CalculationSignalsImpl()
+        val old = progress.begin(MAIN_CALCULATION, main)
+        val history = progress.begin("history", other)
+        history.emitProgress(ProgressData.IOB_COB_OREF, 40)
+        val next = progress.begin(MAIN_CALCULATION, main)
+        next.emitProgress(ProgressData.IOB_COB_OREF, 30)
+        val expected = main.progress.value
+        old.finish()
+        old.emitProgress(ProgressData.DRAW_FINAL, 100)
+        assertEquals(expected, main.progress.value)
+        next.finish()
+        assertEquals(100, main.progress.value)
+        assertTrue(other.progress.value in 1..99)
+        progress.begin("history", CalculationSignalsImpl())
+        assertEquals(100, other.progress.value)
     }
 
     /** A different job name is a different run: starting one must not stop the other. */

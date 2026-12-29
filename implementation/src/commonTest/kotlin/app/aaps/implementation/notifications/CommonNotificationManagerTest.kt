@@ -47,17 +47,22 @@ class CommonNotificationManagerTest {
         var audibleKey: Int? = null
         var audibleSound: AlarmSound? = null
         var audibleCallCount = 0
+        var failShow = false
+        var failCancel = false
+        var failSound = false
 
         /** The last notification handed over, so tests can assert on fields Android decides with. */
         var lastShown: AapsNotification? = null
 
         override fun show(notification: AapsNotification, title: String) {
+            check(!failShow)
             lastShown = notification
             val urgent = notification.level == NotificationLevel.URGENT
             calls.add("show:${notification.instanceKey}:${notification.text}:urgent=$urgent")
         }
 
         override fun cancel(instanceKey: Int) {
+            check(!failCancel)
             calls.add("cancel:$instanceKey")
         }
 
@@ -66,6 +71,7 @@ class CommonNotificationManagerTest {
         }
 
         override fun setAudibleAlarm(instanceKey: Int?, sound: AlarmSound?) {
+            check(!failSound)
             audibleKey = instanceKey
             audibleSound = sound
             audibleCallCount++
@@ -110,8 +116,10 @@ class CommonNotificationManagerTest {
     private class RecordingRxBus : RxBus {
 
         val sent = mutableListOf<Event>()
+        var fail = false
 
         override fun send(event: Event) {
+            check(!fail)
             sent.add(event)
         }
 
@@ -350,6 +358,92 @@ class CommonNotificationManagerTest {
         assertEquals("Pump unreachable", ringing.status)
         assertEquals("title", ringing.title)
         assertEquals(false, ringing.canMute)
+    }
+
+    @Test
+    fun `a tray failure cannot silence a pump alarm and a card retry cannot restart the ramp`() = runTest {
+        val sut = createSut()
+        platform.failShow = true
+        val key = sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.ALARM)
+        assertEquals(key.instanceKey, platform.audibleKey)
+        assertEquals(listOf("pump"), texts(sut))
+        assertEquals("pump", (toWear().single() as EventData.AlarmRinging).status)
+        platform.failShow = false
+        repeat(2) { sut.cleanUp() }
+        assertEquals(1, platform.calls.count { it.startsWith("show:") })
+        assertEquals(1, platform.audibleCallCount)
+        platform.failCancel = true
+        sut.dismiss(key)
+        assertNull(platform.audibleKey)
+        assertTrue(toWear().last() is EventData.AlarmStopped)
+        platform.failCancel = false
+        sut.cleanUp()
+        assertContains(platform.calls, "cancel:${key.instanceKey}")
+    }
+
+    @Test
+    fun `an unshown alarm dismissed before the next cleanup is never replayed`() = runTest {
+        val sut = createSut()
+        platform.failShow = true
+        val key = sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.ALARM)
+        sut.dismiss(key)
+        platform.failShow = false
+        sut.cleanUp()
+        assertNull(platform.lastShown)
+        assertNull(platform.audibleKey)
+    }
+
+    @Test
+    fun `phone audio and watch dispatch recover independently from a transient failure`() = runTest {
+        val sut = createSut()
+        platform.failSound = true
+        val key = sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.ALARM)
+        assertTrue(toWear().single() is EventData.AlarmRinging)
+        platform.failSound = false
+        sut.cleanUp()
+        assertEquals(key.instanceKey, platform.audibleKey)
+        assertEquals(1, toWear().size)
+        rxBus.fail = true
+        sut.dismiss(key)
+        assertNull(platform.audibleKey)
+        rxBus.fail = false
+        sut.cleanUp()
+        assertTrue(toWear().last() is EventData.AlarmStopped)
+        assertEquals(2, platform.audibleCallCount)
+    }
+
+    @Test
+    fun `one throwing validity source cannot end the cleanup of unrelated cards`() = runTest {
+        val sut = createSut()
+        sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.ALARM, validityCheck = { error("not ready") })
+        sut.post(NotificationId.SCENE_ENDED, "expired", level = NotificationLevel.NORMAL, validityCheck = { false })
+        sut.cleanUp()
+        assertEquals(listOf("pump"), texts(sut))
+        assertEquals(AlarmSound.ALARM, platform.audibleSound)
+    }
+
+    @Test
+    fun `a different sound on the same key takes effect exactly once`() = runTest {
+        val sut = createSut()
+        sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.ALARM)
+        repeat(3) { sut.post(NotificationId.PUMP_UNREACHABLE, "pump", sound = AlarmSound.URGENT_ALARM) }
+        assertEquals(AlarmSound.URGENT_ALARM, platform.audibleSound)
+        assertEquals(2, platform.audibleCallCount)
+        assertEquals(1, toWear().size)
+    }
+
+    @Test
+    fun `a changed alarm on one pump card updates the watch once and keeps the sound ramp`() = runTest {
+        val sut = createSut()
+        val card = sut.post(NotificationId.PUMP_UNREACHABLE, "first", sound = AlarmSound.ALARM)
+        val calls = platform.audibleCallCount
+        repeat(5) {
+            assertEquals(card, sut.post(NotificationId.PUMP_UNREACHABLE, "second", sound = AlarmSound.ALARM))
+        }
+        assertEquals(calls, platform.audibleCallCount)
+        assertEquals(listOf("first", "second"), toWear().filterIsInstance<EventData.AlarmRinging>().map { it.status })
+        sut.dismiss(card)
+        assertTrue(toWear().last() is EventData.AlarmStopped)
     }
 
     /** The watch follows the owner slot: the next alarm after a dismiss and silence at the end. */

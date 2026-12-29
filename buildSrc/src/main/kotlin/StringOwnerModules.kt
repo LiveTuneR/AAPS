@@ -72,6 +72,7 @@ object StringOwnerModules {
         StringOwnerModule("sensitivity", "app.aaps.plugins.sensitivity"),
         StringOwnerModule("smoothing", "app.aaps.plugins.smoothing"),
         StringOwnerModule("source", "app.aaps.plugins.source"),
+        StringOwnerModule("sibionics", "app.aaps.plugins.source.sibionics"),
         StringOwnerModule("sync", "app.aaps.plugins.sync"),
         StringOwnerModule("virtual", "app.aaps.pump.virtual")
     )

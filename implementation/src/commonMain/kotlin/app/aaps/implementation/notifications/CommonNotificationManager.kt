@@ -18,6 +18,7 @@ import app.aaps.core.interfaces.rx.events.EventMobileToWear
 import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.keys.interfaces.TextRef
 import app.aaps.core.ui.CoreUiStrings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +62,12 @@ class CommonNotificationManager(
 
     /** instanceKey of the URGENT alarm currently owning the audio, or null when silent. */
     private var soundingKey: Int? = null
+    private var soundingTone: AlarmSound? = null
+    private var wearKey: Int? = null
+    private var wearText: String? = null
+    private var retryAudio = false
+    private var retryWear = false
+    private val retryCards = mutableSetOf<Int>()
 
     /** Only ever touched under [lock], so a plain Int is enough. */
     private var nextInstanceKey = 10_000
@@ -77,7 +84,36 @@ class CommonNotificationManager(
         }
     }
 
-    override fun cleanUp() = lock.withLock { removeExpired() }
+    override fun cleanUp() = lock.withLock {
+        removeExpired()
+        // One retry on the existing cleanup tick. Reconcile against current state so a
+        // dismissed alert cannot come back and a replacement cannot be cancelled by mistake.
+        if (retryCards.isNotEmpty()) {
+            for (key in retryCards) {
+                val current = _notifications.value.firstOrNull { it.instanceKey == key }
+                attempt("retry card") {
+                    if (current != null) showCard(current) else platform.cancel(key)
+                }
+            }
+            retryCards.clear()
+        }
+        if (retryAudio || retryWear) refreshAlarmSound()
+    }
+
+    private inline fun attempt(operation: String, action: () -> Unit): Boolean = try {
+        action()
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        aapsLogger.error(LTag.NOTIFICATION, "Could not $operation", error)
+        false
+    }
+
+    private fun showCard(notification: AapsNotification) {
+        val urgent = notification.level == NotificationLevel.URGENT
+        platform.show(notification, rh.gs(if (urgent) CoreUiStrings.urgent_alarm else CoreUiStrings.info))
+    }
 
     override fun post(
         id: NotificationId,
@@ -171,13 +207,11 @@ class CommonNotificationManager(
         _notifications.value = current
 
         // The platform gets the whole notification and decides what, if anything, to show.
-        platform.show(
-            notification = notification,
-            title = rh.gs(if (level == NotificationLevel.URGENT) CoreUiStrings.urgent_alarm else CoreUiStrings.info)
-        )
+        if (attempt("show alarm card") { showCard(notification) }) retryCards.remove(instanceKey)
+        else retryCards.add(instanceKey)
         refreshAlarmSound()
 
-        aapsLogger.debug(LTag.NOTIFICATION, "Notification posted: [${id.name}] $text")
+        aapsLogger.debug(LTag.NOTIFICATION, "Notification posted: [${id.name}] $level")
         NotificationHandle(instanceKey)
     }
 
@@ -203,7 +237,7 @@ class CommonNotificationManager(
             _notifications.value = current - audible.toSet()
         }
         refreshAlarmSound()
-        platform.cancelAll()
+        attempt("cancel alarm cards") { platform.cancelAll() }
         aapsLogger.debug(LTag.NOTIFICATION, "Muted all alarms")
     }
 
@@ -223,18 +257,28 @@ class CommonNotificationManager(
         val now = now()
         val current = _notifications.value
         val expired = current.filter { n ->
-            (n.validTo != 0L && n.validTo < now) || (n.validityCheck?.invoke() == false)
+            (n.validTo != 0L && n.validTo < now) || n.validityCheck?.let { check ->
+                // An unavailable validity source cannot silently dismiss this alarm or end
+                // the cleanup coroutine for all the other notifications.
+                var invalid = false
+                attempt("check notification validity") { invalid = !check() }
+                invalid
+            } == true
         }
         if (expired.isEmpty()) return
         expired.forEach { n ->
             cancelSystemNotification(n)
-            aapsLogger.debug(LTag.NOTIFICATION, "Notification expired: ${n.text}")
+            aapsLogger.debug(LTag.NOTIFICATION, "Notification expired: ${n.id}")
         }
         _notifications.value = current - expired.toSet()
         refreshAlarmSound()
     }
 
-    private fun cancelSystemNotification(n: AapsNotification) = platform.cancel(n.instanceKey)
+    private fun cancelSystemNotification(n: AapsNotification) {
+        val key = n.instanceKey
+        if (attempt("cancel alarm card") { platform.cancel(key) }) retryCards.remove(key)
+        else retryCards.add(key)
+    }
 
     /**
      * Re-evaluate which alarm owns the sound.
@@ -253,24 +297,23 @@ class CommonNotificationManager(
         val top = _notifications.value
             .filter { it.level == NotificationLevel.URGENT && it.sound != null }
             .maxByOrNull { it.date }
-        when {
-            top == null                    ->
-                if (soundingKey != null) {
-                    soundingKey = null
-                    platform.setAudibleAlarm(null, null)
-                    rxBus.send(EventMobileToWear(EventData.AlarmStopped(now())))
-                }
-
-            top.instanceKey != soundingKey -> {
-                soundingKey = top.instanceKey
-                platform.setAudibleAlarm(top.instanceKey, top.sound)
-                rxBus.send(
-                    EventMobileToWear(
-                        EventData.AlarmRinging(now(), title = rh.gs(CoreUiStrings.urgent_alarm), status = top.text, canMute = false)
-                    )
-                )
+        // Only acknowledge successful dispatch. Phone audio and the Wear message must not
+        // suppress each other when a notification service is momentarily unavailable.
+        if (retryAudio || top?.instanceKey != soundingKey || top?.sound != soundingTone) {
+            retryAudio = !attempt("change alarm sound") {
+                platform.setAudibleAlarm(top?.instanceKey, top?.sound)
+                soundingKey = top?.instanceKey
+                soundingTone = top?.sound
             }
-            // else: already playing the top alarm - leave the ramp running.
+        }
+        if (retryWear || top?.instanceKey != wearKey || top?.text != wearText) {
+            retryWear = !attempt("update Wear alarm") {
+                val message = if (top == null) EventData.AlarmStopped(now())
+                    else EventData.AlarmRinging(now(), title = rh.gs(CoreUiStrings.urgent_alarm), status = top.text, canMute = false)
+                rxBus.send(EventMobileToWear(message))
+                wearKey = top?.instanceKey
+                wearText = top?.text
+            }
         }
     }
 

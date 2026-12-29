@@ -32,4 +32,7 @@ interface LocalAlertUtils {
      * Overview notification with sound, Therapy event
      */
     suspend fun checkStaleBGAlert()
+
+    /** A local diagnostic. Never issues a command or assumes delivery from a loop timestamp. */
+    fun checkLoopDelay(closedSince: Long?, bgAt: Long?, resultAt: Long?)
 }

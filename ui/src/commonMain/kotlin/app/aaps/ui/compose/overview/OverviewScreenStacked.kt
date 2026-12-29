@@ -5,10 +5,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,32 +17,34 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aaps.core.data.model.ActiveSceneState
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.TT
-import app.aaps.core.interfaces.overview.graph.TbrState
+import app.aaps.core.interfaces.overview.SmbState
 import app.aaps.core.interfaces.navigation.ElementType
 import app.aaps.core.ui.compose.LocalClientRole
-import app.aaps.ui.compose.overview.chips.TbrChip
-import app.aaps.ui.compose.overview.chips.RunningModeChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.platform.testTag
+import app.aaps.ui.compose.overview.chips.InsulinNowChip
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Row
 import app.aaps.core.ui.compose.AapsTheme
 import app.aaps.core.ui.compose.LocalConfig
 import app.aaps.core.ui.compose.navigation.NavigationRequest
 import app.aaps.core.ui.compose.preference.PreferenceSubScreenDef
 import app.aaps.ui.compose.main.TempTargetChipState
+import app.aaps.ui.compose.overview.chips.InsulinNowUiState
 import app.aaps.ui.compose.main.VersionOverlay
 import app.aaps.ui.compose.manageSheet.ManageViewModel
 import app.aaps.ui.compose.overview.aapsClient.AapsClientStatusCard
 import app.aaps.ui.compose.overview.chips.ChipsViewModel
+import app.aaps.ui.compose.overview.chips.spokenText
 import app.aaps.ui.compose.overview.graphs.GraphViewModel
 import app.aaps.ui.compose.overview.graphs.GraphsSection
 import app.aaps.ui.compose.overview.statusLights.StatusViewModel
@@ -55,21 +55,17 @@ fun OverviewScreenStacked(
     profileName: String,
     isProfileModified: Boolean,
     profileProgress: Float,
-    profileSceneManaged: Boolean = false,
+    sceneRunning: Boolean = false,
     tempTargetText: String,
     tempTargetState: TempTargetChipState,
     tempTargetProgress: Float,
     tempTargetReason: TT.Reason?,
-    tempTargetSceneManaged: Boolean = false,
     runningMode: RM.Mode?,
     runningModeText: String,
     runningModeRemaining: String,
-    runningModeProgress: Float,
     runningModeSceneManaged: Boolean = false,
-    tbrState: TbrState,
-    tbrText: String = "",
-    tbrProgress: Float = 0f,
-    smbEnabled: Boolean,
+    insulinNow: InsulinNowUiState = InsulinNowUiState(),
+    smbState: SmbState,
     isSimpleMode: Boolean,
     graphViewModel: GraphViewModel,
     chipsViewModel: ChipsViewModel,
@@ -84,6 +80,7 @@ fun OverviewScreenStacked(
     sceneExpired: Boolean = false,
     activeSceneChainTargetName: String? = null,
     onEndScene: () -> Unit = {},
+    onOpenScenes: () -> Unit = {},
     onDismissScene: () -> Unit = {},
     endSceneEnabled: Boolean = true,
     commandsAllowed: Boolean = true,
@@ -95,10 +92,10 @@ fun OverviewScreenStacked(
     /** Progress of the IOB / graph calculation, 100 when done. Shown as a thin ring inside the BG ring. */
     calcProgress: Int = 100,
     /**
-     * Opens the menu while the top bar is hidden: then the menu button sits in the empty top left corner
-     * of the BG circle, where it is in the full bar too. Null while the full bar shows.
+     * The menu and the settings buttons while the top bar is hidden: left and right of the profile pill. Null
+     * while the bar shows.
      */
-    onCompactMenuClick: (() -> Unit)? = null,
+    compactTopBar: CompactTopBar? = null,
     modifier: Modifier = Modifier,
     detailedOverview: @Composable () -> Unit = {},
     detailedOverviewEnabled: Boolean = false,
@@ -120,7 +117,10 @@ fun OverviewScreenStacked(
     val canChangeTarget = commandsAllowed && tempTargetText.isNotEmpty() && clientRole.allows(ElementType.TEMP_TARGET_MANAGEMENT.role)
     val canChangeMode = commandsAllowed && clientRole.allows(ElementType.RUNNING_MODE.role)
     val targetAction: (() -> Unit)? = if (canChangeTarget) {
-        { onNavigate(NavigationRequest.Element(ElementType.TEMP_TARGET_MANAGEMENT)) }
+        {
+            if (sceneRunning && tempTargetReason != TT.Reason.HYPOGLYCEMIA) onOpenScenes()
+            else onNavigate(NavigationRequest.Element(ElementType.TEMP_TARGET_MANAGEMENT))
+        }
     } else null
     val modeAction: (() -> Unit)? = if (canChangeMode) {
         { onNavigate(NavigationRequest.Element(ElementType.RUNNING_MODE)) }
@@ -131,13 +131,19 @@ fun OverviewScreenStacked(
     // all the state stays in view while the graphs are read. That needs height, see PINNED_LAYOUT_MIN_HEIGHT:
     // in a short window everything scrolls together. Measured outside the padding, so showing and hiding
     // the top bar does not switch it. Above them the version has its own line, so it is not drawn over BG.
+    // With the compact header (a large font) everything scrolls too: that header is tall, and pinned it
+    // left the graphs only a strip.
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val pinned = !apex && maxHeight >= PINNED_LAYOUT_MIN_HEIGHT
+        val layout = headerLayout(maxWidth, insulinNow, tempTargetText, sensitivityUiState)
+        val tallHeader = layout == HeaderLayout.UNDER_BG
+        // The pinned part grows with the font, the window does not
+        val pinned = !apex && !tallHeader && maxHeight >= PINNED_LAYOUT_MIN_HEIGHT * LocalDensity.current.fontScale.coerceAtLeast(1f)
         val scrollState = rememberScrollState()
+        ScrollToTopOnStart(scrollState, enabled = !pinned)
         val graphs: @Composable () -> Unit = {
             if (!apex || showTools) detailedOverview()
             GraphsSection(
-                graphViewModel = graphViewModel, isSimpleMode = isSimpleMode, iobText = iobUiState.text, cobText = cobUiState.text,
+                graphViewModel = graphViewModel, isSimpleMode = isSimpleMode, iobText = iobUiState.text, cobText = cobUiState.spokenText(),
                 showOverviewLegend = detailedOverviewEnabled,
                 overviewTarget = if (apex) tempTargetText else "",
                 onOverviewTools = if (apex) ({ showTools = !showTools }) else null,
@@ -152,23 +158,16 @@ fun OverviewScreenStacked(
                 .then(if (apex) Modifier.background(apexPalette().backdrop) else Modifier)
                 .then(if (pinned) Modifier else Modifier.verticalScroll(scrollState))
         ) {
-            // The version above the content, in its own line, so it is not drawn over BG. While the top bar
-            // is hidden the menu button is on the left of this line, its lines level with the version text
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = if (onCompactMenuClick != null) VERSION_LINE_MIN_HEIGHT else 0.dp)
-            ) {
+            // The version above the content, in its own line, so it is not drawn over BG
+            Box(modifier = Modifier.fillMaxWidth()) {
                 VersionOverlay(modifier = Modifier.align(Alignment.CenterEnd))
-                if (onCompactMenuClick != null) {
-                    CompactMenuButton(onClick = onCompactMenuClick, modifier = ZeroSizeInLine, iconLift = COMPACT_MENU_ICON_LIFT)
-                }
             }
             ActiveSceneBanner(
                 activeState = activeSceneState,
                 expired = sceneExpired,
                 chainTargetName = activeSceneChainTargetName,
                 onEndClick = onEndScene,
+                onClick = onOpenScenes,
                 onDismiss = onDismissScene,
                 endEnabled = endSceneEnabled,
                 formatDuration = formatDuration
@@ -177,82 +176,79 @@ fun OverviewScreenStacked(
             if (compact) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).testTag("apex-portrait"),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    compactTopBar?.let { bar ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            CompactMenuButton(bar.onMenuClick)
+                            CompactSettingsButton(bar.onSettingsClick)
+                        }
+                    }
                     ApexHeader(graphViewModel, chipsViewModel, tempTargetText, tempTargetState, overviewSources.info,
                         targetAction, onIobChipClick, null, calcProgress)
                     overviewSources.glucoseWarning?.takeIf { it.isNotBlank() }?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                     }
-                    // Never hide a temporary delivery change or a pause behind a detail panel.
-                    if (runningMode?.pausesLoopExecution() == true || tbrState != TbrState.NONE || tbrText.isNotBlank() ||
-                        runningModeRemaining.isNotBlank() || runningModeSceneManaged || tempTargetSceneManaged) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (runningModeText.isNotBlank()) RunningModeChip(
-                                mode = runningMode, text = runningModeText, progress = runningModeProgress,
-                                remaining = runningModeRemaining, sceneManaged = runningModeSceneManaged, smbEnabled = smbEnabled,
-                                enabled = modeAction != null, onClick = { modeAction?.invoke() })
-                            TbrChip(tbrState, onTbrChipClick, text = tbrText, progress = tbrProgress)
+                    // Keep the current mode, any pause and the insulin actually reported visible.
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween) {
+                        if (runningModeText.isNotBlank()) {
+                            TextButton(onClick = { modeAction?.invoke() }, enabled = modeAction != null, modifier = Modifier.weight(1f)) {
+                                Text(listOf(runningModeText, runningModeRemaining).filter { it.isNotBlank() }.joinToString(" "))
+                            }
                         }
+                        InsulinNowChip(insulinNow.direction, insulinNow.rateText, insulinNow.smbText, onTbrChipClick)
                     }
                 }
             } else {
-                // Right under the version line and at the top of the row: BG is the first thing on the screen. The
-                // chips column is taller than the circle, so bottom alignment pushed the circle down.
-                Row(
+                // Right under the version line: the pill, then BG, the first thing looked at
+                OverviewHeader(
+                    layout = layout,
+                    runningMode = runningMode,
+                    runningModeText = runningModeText,
+                    runningModeRemaining = runningModeRemaining,
+                    runningModeSceneManaged = runningModeSceneManaged,
+                    smbState = smbState,
+                    profileName = profileName,
+                    isProfileModified = isProfileModified,
+                    profileProgress = profileProgress,
+                    sceneRunning = sceneRunning,
+                    tempTargetText = tempTargetText,
+                    tempTargetState = tempTargetState,
+                    tempTargetProgress = tempTargetProgress,
+                    tempTargetReason = tempTargetReason,
+                    onOpenScenes = onOpenScenes,
+                    insulinNow = insulinNow,
+                    iobUiState = iobUiState,
+                    cobUiState = cobUiState,
+                    sensitivityUiState = sensitivityUiState,
+                    onNavigate = onNavigate,
+                    onTbrChipClick = onTbrChipClick,
+                    onIobChipClick = onIobChipClick,
+                    commandsAllowed = commandsAllowed,
+                    updateProgress = updateProgressOf(calcProgress),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 8.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
+                        .padding(top = 2.dp, bottom = 8.dp),
+                    horizontalPadding = 8.dp,
+                    compactTopBar = compactTopBar,
+                    bg = {
                         BgInfoSection(
                             bgInfo = bgInfoState.bgInfo,
                             timeAgoText = bgInfoState.timeAgoText,
-                            updateProgress = if (calcProgress in 1..99) calcProgress / 100f else 0f
+                            updateProgress = updateProgressOf(calcProgress),
+                            ringArc = bgRingArc(runningMode)
                         )
                     }
-
-                    OverviewChipsColumn(
-                        runningMode = runningMode,
-                        runningModeText = runningModeText,
-                        runningModeRemaining = runningModeRemaining,
-                        runningModeProgress = runningModeProgress,
-                        runningModeSceneManaged = runningModeSceneManaged,
-                        smbEnabled = smbEnabled,
-                        profileName = profileName,
-                        isProfileModified = isProfileModified,
-                        profileProgress = profileProgress,
-                        profileSceneManaged = profileSceneManaged,
-                        tempTargetText = tempTargetText,
-                        tempTargetState = tempTargetState,
-                        tempTargetProgress = tempTargetProgress,
-                        tempTargetReason = tempTargetReason,
-                        tempTargetSceneManaged = tempTargetSceneManaged,
-                        tbrState = tbrState,
-                        tbrText = tbrText,
-                        tbrProgress = tbrProgress,
-                        iobUiState = iobUiState,
-                        cobUiState = cobUiState,
-                        sensitivityUiState = sensitivityUiState,
-                        onNavigate = onNavigate,
-                        onTbrChipClick = onTbrChipClick,
-                        onIobChipClick = onIobChipClick,
-                        commandsAllowed = commandsAllowed,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 8.dp)
-                    )
-                }
+                )
 
             }
             if (apex) {
                 Column(Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 7.dp).testTag("apex-devices"),
                     verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     ActivityPanel()
-                    ApexDeviceRow(statusViewModel, graphViewModel, overviewSources, runningModeText, profileName, tbrText, pumpActivity,
+                    WatchObservations(graphViewModel)
+                    ApexDeviceRow(statusViewModel, graphViewModel, overviewSources, runningModeText, profileName, insulinNow.rateText, pumpActivity,
                         onProfile = { onNavigate(NavigationRequest.Element(ElementType.PROFILE_MANAGEMENT)) }, onMode = modeAction)
+                    ForecastPanel(graphViewModel, overviewSources.info)
                 }
             }
             // On a client, the client status card comes before the status lights
@@ -269,16 +265,6 @@ fun OverviewScreenStacked(
                 )
             }
 
-            if (compact && showTools) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (runningModeText.isNotBlank()) RunningModeChip(
-                        mode = runningMode, text = runningModeText, progress = runningModeProgress,
-                        remaining = runningModeRemaining, sceneManaged = runningModeSceneManaged, smbEnabled = smbEnabled,
-                        enabled = modeAction != null, onClick = { modeAction?.invoke() })
-                    TbrChip(tbrState, onTbrChipClick, text = tbrText, progress = tbrProgress)
-                }
-            }
             if (!apex || showTools) OverviewStatusSection(
                 sensorStatus = statusState.sensorStatus,
                 insulinStatus = statusState.insulinStatus,
@@ -313,25 +299,9 @@ fun OverviewScreenStacked(
  * Least height of the whole overview area, also under the top and bottom bars, for BG, the chips and the
  * status lights to stay at the top while only the graphs scroll. Phones in portrait have it. Landscape
  * that is too narrow for two columns and split screen do not: there the pinned part left the graphs
- * almost no room, so the whole overview scrolls.
+ * almost no room, so the whole overview scrolls. At the normal font: with a larger one the pinned part is
+ * higher, so the least height grows with the font. At font 2.0 it squeezed the status lights in a 638 dp
+ * window.
  */
 private val PINNED_LAYOUT_MIN_HEIGHT = 600.dp
 
-/**
- * The menu button on the left of the version line. It takes no space in the line, so the line does not
- * grow: its touch area reaches down over the empty top left corner of the round BG circle. The icon is
- * moved up so its three lines span the height of the version line.
- */
-private val ZeroSizeInLine = Modifier.layout { measurable, _ ->
-    val placeable = measurable.measure(Constraints())
-    layout(0, 0) { placeable.place(0, 0) }
-}
-
-/** Least height of the version line while the menu button is on it, also in a build that shows no version. */
-private val VERSION_LINE_MIN_HEIGHT = 12.dp
-
-/**
- * The icon's lines start 6 dp below the top of its box. Lifted by 2 dp they sit about level with the
- * version text; lifted more, the top line went under the status bar.
- */
-private val COMPACT_MENU_ICON_LIFT = 2.dp

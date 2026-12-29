@@ -59,10 +59,6 @@ fun QueryAnyPasswordDialog(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
     AlertDialog(
         onDismissRequest = onCancel,
         icon = {
@@ -79,6 +75,8 @@ fun QueryAnyPasswordDialog(
             )
         },
         text = {
+            // Request focus after the dialog content has attached the text field.
+            LaunchedEffect(Unit) { focusRequester.requestFocus() }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

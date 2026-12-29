@@ -34,6 +34,10 @@
 
     <queries>
         <package android:name="com.microtech.aidexx.lumi.mmoll" />
+        <package android:name="tk.glucodata.ng" />
+        <package android:name="tk.glucodata" />
+        <package android:name="com.sisensing.rusibionics" />
+        <package android:name="com.eveningoutpost.dexdrip" />
     </queries>
 
     <application

@@ -1,0 +1,13 @@
+<resources>
+    <string name="apex_history_multiple">Несколько совпадений. Результат подачи неизвестен.</string>
+    <string name="apex_history_used">Запись уже учтена для другого болюса. Результат неизвестен.</string>
+    <string name="apex_history_recheck">Нужна повторная сверка полной истории.</string>
+    <string name="apex_history_regressed">Помпа вернула пустой или устаревший журнал. Результат подачи неизвестен.</string>
+    <string name="apex_alarm_daily_limit">Достигнут суточный предел</string>
+    <string name="apex_alarm_number">Код помпы %1$s</string>
+    <string name="apex_alarm_check_pump">Код %1$s. Проверьте экран помпы и остаток инсулина.</string>
+    <string name="apex_alarm_codes">Коды активных тревог</string>
+    <string name="apex_pump_clock">Время помпы при чтении</string>
+    <string name="apex_temp_until">Окончание временного базала</string>
+    <string name="apex_status_overdue">Связь с Apex есть, но статус помпы не обновлялся пять минут. Проверьте помпу.</string>
+</resources>

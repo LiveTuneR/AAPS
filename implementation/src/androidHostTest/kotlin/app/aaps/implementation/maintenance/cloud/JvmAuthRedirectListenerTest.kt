@@ -2,6 +2,7 @@ package app.aaps.implementation.maintenance.cloud
 
 import app.aaps.shared.tests.TestBase
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
@@ -26,14 +27,14 @@ class JvmAuthRedirectListenerTest : TestBase() {
 
     /** Sends one raw request to the loopback port, the way the browser would. */
     private fun requestLoopback(port: Int, requestLine: String): Boolean =
-        try {
-            Socket(InetAddress.getByName("127.0.0.1"), port).use { socket ->
-                socket.getOutputStream().write("$requestLine\r\nHost: localhost\r\n\r\n".toByteArray())
-                socket.getOutputStream().flush()
-                true
-            }
-        } catch (_: Exception) {
-            false
+        Socket(InetAddress.getByName("127.0.0.1"), port).use { socket ->
+            socket.soTimeout = 5_000
+            socket.getOutputStream().write("$requestLine\r\nHost: localhost\r\n\r\n".toByteArray())
+            socket.getOutputStream().flush()
+            // Let the server write its response before closing the client on Windows.
+            val line = socket.getInputStream().bufferedReader().readLine()
+            assertThat(line).startsWith("HTTP/1.1 ")
+            true
         }
 
     @Test
@@ -46,7 +47,7 @@ class JvmAuthRedirectListenerTest : TestBase() {
         val p = port++
         assertThat(sut.start(p)).isTrue()
 
-        val waiting = async { sut.awaitCallback("the-state", 5_000) }
+        val waiting = async(Dispatchers.IO) { sut.awaitCallback("the-state", 5_000) }
         assertThat(requestLoopback(p, "GET /oauth/callback?code=the-code&state=the-state HTTP/1.1")).isTrue()
 
         val result = waiting.await()
@@ -63,7 +64,7 @@ class JvmAuthRedirectListenerTest : TestBase() {
         val p = port++
         assertThat(sut.start(p)).isTrue()
 
-        val waiting = async { sut.awaitCallback("the-state", 3_000) }
+        val waiting = async(Dispatchers.IO) { sut.awaitCallback("the-state", 3_000) }
         assertThat(requestLoopback(p, "GET /oauth/callback?code=forged&state=somebody-else HTTP/1.1")).isTrue()
         assertThat(requestLoopback(p, "GET /oauth/callback?code=ours&state=the-state HTTP/1.1")).isTrue()
 
@@ -76,7 +77,7 @@ class JvmAuthRedirectListenerTest : TestBase() {
         val p = port++
         assertThat(sut.start(p)).isTrue()
 
-        val waiting = async { sut.awaitCallback("the-state", 5_000) }
+        val waiting = async(Dispatchers.IO) { sut.awaitCallback("the-state", 5_000) }
         assertThat(requestLoopback(p, "GET /favicon.ico HTTP/1.1")).isTrue()
         assertThat(requestLoopback(p, "GET /oauth/callback?code=after&state=the-state HTTP/1.1")).isTrue()
 
@@ -88,7 +89,7 @@ class JvmAuthRedirectListenerTest : TestBase() {
         val p = port++
         assertThat(sut.start(p)).isTrue()
 
-        val waiting = async { sut.awaitCallback("the-state", 5_000) }
+        val waiting = async(Dispatchers.IO) { sut.awaitCallback("the-state", 5_000) }
         assertThat(requestLoopback(p, "GET /oauth/callback?error=access_denied HTTP/1.1")).isTrue()
 
         assertThat(waiting.await()).isInstanceOf(OAuthCallback.Result.Denied::class.java)

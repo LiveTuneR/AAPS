@@ -8,6 +8,7 @@ import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.profile.ProfileUtil
+import app.aaps.core.interfaces.profile.OverviewMarks
 import app.aaps.core.interfaces.sharedPreferences.KeyValueStore
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.HardLimits
@@ -180,8 +181,6 @@ class PreferencesImpl(
     override fun get(key: BooleanPreferenceKey): Boolean =
         if (key.engineeringModeOnly && !config.isEngineeringMode()) key.defaultValue
         else if (simpleMode && key.defaultedBySM) calculatedDefaultValue(key)
-        // The switch itself is never defaultedByHardenedMode (PreferencesImplTest checks it), so reading hardenedMode here cannot loop.
-        else if (key.defaultedByHardenedMode && hardenedMode) calculatedDefaultValue(key)
         // Recompute-when-hidden is for LOCAL values only; a synced key is remote-authoritative, so its stored value wins (visibility ≠ value).
         else if (key.calculatedDefaultValue && isHidden(key) && key.sync == null) calculatedDefaultValue(key)
         else sp.getBoolean(key.key, calculatedDefaultValue(key))
@@ -259,10 +258,10 @@ class PreferencesImpl(
 
     override fun get(key: UnitDoublePreferenceKey): Double =
         if (simpleMode && key.defaultedBySM) profileUtil().valueInCurrentUnitsDetect(key.defaultValue)
-        else profileUtil().valueInCurrentUnitsDetect(sp.getDouble(key.key, key.defaultValue))
+        else OverviewMarks.display(key, sp.getDouble(key.key, key.defaultValue), profileUtil())
 
     override fun getIfExists(key: UnitDoublePreferenceKey): Double? =
-        if (sp.contains(key.key)) profileUtil().valueInCurrentUnitsDetect(sp.getDouble(key.key, key.defaultValue)) else null
+        if (sp.contains(key.key)) OverviewMarks.display(key, sp.getDouble(key.key, key.defaultValue), profileUtil()) else null
 
     override fun put(key: UnitDoublePreferenceKey, value: Double) {
         sp.putDouble(key.key, value)
@@ -498,38 +497,40 @@ class PreferencesImpl(
         return false
     }
 
+    // The calculations below match on the key name, not on the key object. A screen can show a key through a wrapper
+    // (`withNote`, `withChangeGuard`) that hands on calculatedDefaultValue = true, and a match on the object would not
+    // find the wrapper: the NSClient alarms screen crashed this way.
     private fun calculatedDefaultValue(key: IntPreferenceKey): Int =
         if (key.calculatedDefaultValue)
-            when (key) {
-                IntKey.AutosensPeriod ->
+            when (key.key) {
+                IntKey.AutosensPeriod.key ->
                     when (get(StringKey.SafetyAge)) {
                         hardLimits().ageEntryValues()[HardLimits.AgeType.TEENAGE.ordinal] -> 4
                         hardLimits().ageEntryValues()[HardLimits.AgeType.CHILD.ordinal]   -> 4
                         else                                                                  -> 24
                     }
 
-                else                  -> error("Unsupported default value calculation")
+                else                      -> error("Unsupported default value calculation")
             }
         else key.defaultValue
 
     private fun calculatedDefaultValue(key: LongPreferenceKey): Long =
         if (key.calculatedDefaultValue)
-            when (key) {
+            when (key.key) {
                 else -> error("Unsupported default value calculation")
             }
         else key.defaultValue
 
     private fun calculatedDefaultValue(key: BooleanPreferenceKey): Boolean =
         if (key.calculatedDefaultValue)
-            when (key) {
-                BooleanKey.OverviewKeepScreenOn                    -> config.AAPSCLIENT
-                BooleanKey.NsClientNotificationsFromAlarms         -> config.AAPSCLIENT
-                BooleanKey.NsClientNotificationsFromAnnouncements  -> config.AAPSCLIENT
-                BooleanKey.NsClientLogAppStart                     -> config.APS
-                BooleanKey.NsClientCreateAnnouncementsFromErrors   -> config.APS
-                BooleanKey.NsClientCreateAnnouncementsFromCarbsReq -> config.APS
-                BooleanKey.HardenedMode                            -> simpleMode // client control on by default in simple mode, opt-in otherwise
-                else                                               -> error("Unsupported default value calculation")
+            when (key.key) {
+                BooleanKey.OverviewKeepScreenOn.key                    -> config.AAPSCLIENT
+                BooleanKey.NsClientNotificationsFromAlarms.key         -> config.AAPSCLIENT
+                BooleanKey.NsClientNotificationsFromAnnouncements.key  -> config.AAPSCLIENT
+                BooleanKey.NsClientLogAppStart.key                     -> config.APS
+                BooleanKey.NsClientCreateAnnouncementsFromErrors.key   -> config.APS
+                BooleanKey.NsClientCreateAnnouncementsFromCarbsReq.key -> config.APS
+                else                                                   -> error("Unsupported default value calculation")
             }
         else key.defaultValue
 

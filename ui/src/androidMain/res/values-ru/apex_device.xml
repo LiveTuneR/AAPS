@@ -18,8 +18,14 @@
     <string name="apex_device_consumption">Расход с замены</string>
     <string name="apex_device_charge">Заряд</string>
     <string name="apex_device_fill_age">С замены инсулина</string>
-    <string name="apex_device_sync">Синхр.</string>
+    <string name="apex_device_sync">Обмен</string>
+    <string name="apex_device_checking">Проверка</string>
+    <string name="apex_device_backoff">Ждём связи</string>
+    <string name="apex_device_incompatible">Несовместимо</string>
+    <string name="apex_device_stopped">Драйвер выкл.</string>
     <string name="apex_device_loop">Цикл</string>
+    <string name="apex_command_waiting">Команда помпы выполняется · %1$s</string>
+    <string name="apex_loop_delayed">Данные глюкозы свежие. Нет нового результата петли более 11 минут.</string>
     <string name="apex_device_profile">Профиль</string>
     <string name="apex_device_smb">SMB</string>
     <string name="apex_device_status">Статус</string>

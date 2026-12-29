@@ -6,6 +6,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
+import app.aaps.wear.sensorWallTime
 import android.os.Build
 import androidx.annotation.VisibleForTesting
 import app.aaps.core.interfaces.logging.AAPSLogger
@@ -52,7 +54,7 @@ class HeartRateListener(
     /** How often we send values to the phone. */
     private val samplingIntervalMillis = 60_000L
     private val sampler = Sampler(now, sp)
-    private var schedule: Disposable? = null
+    @Volatile private var schedule: Disposable? = null
 
     /** We only use values with these accuracies and ignore NO_CONTACT and UNRELIABLE. */
     private val goodAccuracies = arrayOf(
@@ -64,19 +66,16 @@ class HeartRateListener(
     init {
         aapsLogger.info(LTag.WEAR, "Create ${javaClass.simpleName}")
         val sensorManager = ctx.getSystemService(SENSOR_SERVICE) as SensorManager?
-        if (sensorManager == null) {
-            aapsLogger.warn(LTag.WEAR, "Cannot get sensor manager to get heart rate readings")
-        } else {
-            val heartRateSensor = sensorManager.getDefaultSensor(Sensor.TYPE_HEART_RATE)
-            if (heartRateSensor == null) {
-                aapsLogger.warn(LTag.WEAR, "Cannot get heart rate sensor")
-            } else {
-                sensorManager.registerListener(this, heartRateSensor, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-        }
-        schedule = aapsSchedulers.io.schedulePeriodicallyDirect(
-            ::send, samplingIntervalMillis, samplingIntervalMillis, TimeUnit.MILLISECONDS
-        )
+        val registered = try {
+            sensorManager?.getDefaultSensor(Sensor.TYPE_HEART_RATE)?.let {
+                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            } == true
+        } catch (_: SecurityException) { false }
+        if (registered) {
+            schedule = aapsSchedulers.io.schedulePeriodicallyDirect(
+                ::send, samplingIntervalMillis, samplingIntervalMillis, TimeUnit.MILLISECONDS
+            )
+        } else aapsLogger.warn(LTag.WEAR, "No heart rate sensor registered")
     }
 
     /**
@@ -85,26 +84,27 @@ class HeartRateListener(
      */
     val currentHeartRateBpm get() = sampler.currentBpm?.roundToInt()
 
-    @VisibleForTesting
-    var sendHeartRate: (EventData.ActionHeartRate) -> Unit = { hr -> ctx.startService(IntentWearToMobile(ctx, hr)) }
+    // Installed by the owning Wear service so a sample can reuse its active phone link.
+    internal var sendHeartRate: (EventData.ActionHeartRate) -> Unit = { hr -> ctx.startService(IntentWearToMobile(ctx, hr)) }
 
     override fun isDisposed() = schedule == null
 
-    override fun dispose() {
+    @Synchronized override fun dispose() {
+        val active = schedule ?: return
+        schedule = null
         aapsLogger.info(LTag.WEAR, "Dispose ${javaClass.simpleName}")
-        schedule?.dispose()
+        active.dispose()
         (ctx.getSystemService(SENSOR_SERVICE) as SensorManager?)?.unregisterListener(this)
     }
 
     /** Sends currently sampled value to the phone. Executed every [samplingIntervalMillis]. */
     private fun send() {
-        send(System.currentTimeMillis())
+        if (!isDisposed) send(System.currentTimeMillis())
     }
 
     @VisibleForTesting
     fun send(timestampMillis: Long) {
         sampler.getAndReset(timestampMillis)?.let { hr ->
-            aapsLogger.info(LTag.WEAR, "Send heart rate $hr")
             sendHeartRate(hr)
         }
     }
@@ -123,28 +123,30 @@ class HeartRateListener(
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        onSensorChanged(event.sensor?.type, event.accuracy, System.currentTimeMillis(), event.values)
+        val now = System.currentTimeMillis()
+        val measured = sensorWallTime(event.timestamp, SystemClock.elapsedRealtimeNanos(), now)
+        if (measured <= 0L) return // no valid clock for aging this reading
+        onSensorChanged(event.sensor?.type, event.accuracy, now, event.values, measured)
     }
 
     @VisibleForTesting
-    fun onSensorChanged(sensorType: Int?, accuracy: Int, timestampMillis: Long, values: FloatArray) {
+    fun onSensorChanged(sensorType: Int?, accuracy: Int, timestampMillis: Long, values: FloatArray, sampleAt: Long = 0L) {
         if (sensorType == null || sensorType != Sensor.TYPE_HEART_RATE || values.isEmpty()) {
             aapsLogger.error(LTag.WEAR, "Invalid SensorEvent $sensorType $accuracy $timestampMillis ${values.joinToString()}")
             return
         }
-        val heartRate = values[0].toDouble().takeIf { accuracy in goodAccuracies }
-        sampler.setHeartRate(timestampMillis, heartRate)
+        val heartRate = values[0].toDouble().takeIf { accuracy in goodAccuracies && it.isFinite() && it > 0.0 }
+        sampler.setHeartRate(timestampMillis, heartRate, sampleAt)
     }
 
     private class Sampler(timestampMillis: Long, val sp: SP) {
 
         private val actionHeartRateHistory: MutableList<EventData.ActionHeartRate> = ArrayList()
-        private val averageHistory
-            get() = sp.getInt(R.string.key_heart_rate_smoothing, 1)
         private val maxAverage = 15
 
         private var startMillis: Long = timestampMillis
         private var lastEventMillis: Long = timestampMillis
+        private var lastSampleAt = 0L
 
         /** Number of heart beats sampled so far. */
         private var beats: Double = 0.0
@@ -160,6 +162,16 @@ class HeartRateListener(
         private fun Long.toMinute(): Double = this / 60_000.0
 
         private fun fix(timestampMillis: Long) {
+            // Same freshness boundary as WearActivityEvidence. If sensor callbacks stop,
+            // never extrapolate the last heart rate into another minute of new observations.
+            if (lastSampleAt > 0 && (timestampMillis < lastSampleAt || timestampMillis - lastSampleAt >= 120_000L)) {
+                currentBpm = null
+                lastSampleAt = 0L
+                activeMillis = 0
+                beats = 0.0
+                startMillis = timestampMillis
+                actionHeartRateHistory.clear()
+            }
             currentBpm?.let { bpm ->
                 val elapsed = timestampMillis - lastEventMillis
                 beats += elapsed.toMinute() * bpm
@@ -171,6 +183,7 @@ class HeartRateListener(
         /** Gets the current sampled value and resets the samplers clock to the given timestamp. */
         fun getAndReset(timestampMillis: Long): EventData.ActionHeartRate? {
             lock.withLock {
+                if (timestampMillis <= startMillis || timestampMillis < lastEventMillis) return null
                 fix(timestampMillis)
                 return if (10 * activeMillis > lastEventMillis - startMillis) {
                     val bpm = beats / activeMillis.toMinute()
@@ -188,17 +201,21 @@ class HeartRateListener(
             }
         }
 
-        fun setHeartRate(timestampMillis: Long, heartRate: Double?) {
+        fun setHeartRate(timestampMillis: Long, heartRate: Double?, sampleAt: Long = 0L) {
             lock.withLock {
                 if (timestampMillis < lastEventMillis) return
+                if (sampleAt > 0 && (sampleAt > timestampMillis || timestampMillis - sampleAt >= 120_000L ||
+                        (lastSampleAt > 0 && sampleAt < lastSampleAt))) return
                 fix(timestampMillis)
                 currentBpm = heartRate
+                lastSampleAt = if (heartRate != null && heartRate.isFinite() && heartRate > 0) sampleAt else 0L
             }
         }
 
         fun averageHeartRate(duration: Long, timestamp: Long, device: String): EventData.ActionHeartRate? {
             lock.withLock {
                 cleanActionHeartRateHistory(timestamp)  // clean oldest values from memory
+                val averageHistory = sp.getInt(R.string.key_heart_rate_smoothing, 1)
                 var bpm = 0.0
                 var avgNb = 0
                 var allDuration = 0L
@@ -210,7 +227,7 @@ class HeartRateListener(
                     }
                 }
                 return if (avgNb > averageHistory / 4 || allDuration.toMinute() > averageHistory.toDouble() / 2.0) {    // When average is enabled, send value only if average is done on a number of values that is above half the selected duration
-                    EventData.ActionHeartRate(duration, timestamp, bpm / avgNb, device)
+                    EventData.ActionHeartRate(duration, timestamp, bpm / avgNb, device, lastSampleAt)
                 } else
                     null
             }

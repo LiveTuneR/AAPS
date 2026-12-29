@@ -1,13 +1,20 @@
 package app.aaps.plugins.smoothing
 
 import app.aaps.core.data.iob.InMemoryGlucoseValue
+import app.aaps.core.data.model.TE
+import app.aaps.core.data.model.TrendArrow
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.keys.interfaces.Preferences
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyNoMoreInteractions
+import org.mockito.kotlin.whenever
 
 /**
  * Behavioural tests for the Unscented Kalman Filter smoother. `smooth()` is pure JVM math (no Android runtime),
@@ -82,6 +89,26 @@ internal class UnscentedKalmanFilterPluginTest {
         val clusterB = listOf(120.0, 119.0, 121.0).mapIndexed { i, v -> InMemoryGlucoseValue(timestamp = gapBase - i * 5 * 60_000L, value = v) }
         val out = plugin().smooth((clusterA + clusterB).toMutableList())
         assertThat(out.count { it.smoothed != null }).isAtLeast(4)
+    }
+
+    @Test fun `a lone point outside the segment uses its calibrated value without a trend`() {
+        val data = series(120.0, 115.0, 110.0, 98.0)
+        val isolated = data.last()
+        isolated.timestamp -= 90 * 60_000L
+        isolated.calibrated = 104.0
+        isolated.trendArrow = TrendArrow.DOUBLE_UP
+        plugin().smooth(data)
+        assertThat(isolated.smoothed).isEqualTo(104.0)
+        assertThat(isolated.value).isEqualTo(98.0)
+        assertThat(isolated.trendArrow).isEqualTo(TrendArrow.NONE)
+    }
+
+    @Test fun `sensor refresh reads just the latest change and propagates cancellation`() = runTest {
+        val sut = plugin()
+        whenever(persistenceLayer.getLastTherapyRecordUpToNow(TE.Type.SENSOR_CHANGE)).thenThrow(CancellationException("stop"))
+        assertThat(runCatching { sut.refreshSensorChange(initial = false) }.exceptionOrNull()).isInstanceOf(CancellationException::class.java)
+        verify(persistenceLayer).getLastTherapyRecordUpToNow(TE.Type.SENSOR_CHANGE)
+        verifyNoMoreInteractions(persistenceLayer)
     }
 
     @Test fun `smoothing is deterministic across fresh instances`() {

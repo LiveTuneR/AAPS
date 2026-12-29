@@ -22,6 +22,10 @@ class SensitivityWeightedAveragePluginTest : SensitivityTestBase() {
 
     private lateinit var sut: SensitivityWeightedAveragePlugin
 
+    @Test fun invalidDivisorsCannotProduceASensitivityReading() = checkInvalidDivisors(sut)
+
+    @Test fun readsTheLockedHistoryPropertyOncePerPass() = checkHistoryAccess(sut)
+
     @BeforeEach fun prepare() {
         sut = SensitivityWeightedAveragePlugin(aapsLogger, rh, preferences, dateUtil, activePlugin, mock())
     }

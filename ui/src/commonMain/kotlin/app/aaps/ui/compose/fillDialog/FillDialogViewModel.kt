@@ -282,11 +282,11 @@ class FillDialogViewModel(
         _uiState.update { it.copy(siteArrow = arrow) }
     }
 
-    private var confirmedState: FillDialogUiState? = null
+    private val confirmedState = MutableStateFlow<FillDialogUiState?>(null)
 
     fun buildConfirmationSummary(): List<ConfirmationLine> {
         val state = uiState.value
-        confirmedState = state
+        confirmedState.value = state
         val bolusStep = state.bolusStep
 
         return confirmationLines {
@@ -344,7 +344,8 @@ class FillDialogViewModel(
     }
 
     fun confirmAndSave() {
-        val state = confirmedState ?: return
+        val state = confirmedState.value ?: return
+        if (!confirmedState.compareAndSet(state, null)) return
         val eventTime = state.eventTime - (state.eventTime % 1000)
         val notes = state.notes
 
@@ -356,39 +357,8 @@ class FillDialogViewModel(
         val doProfileSwitch = state.insulinChanged
         val hasPrimeBolus = state.hasPrime
 
-        // All work runs on appScope, not viewModelScope: the dialog navigates back the moment
-        // confirm is tapped, which cancels viewModelScope. The prime bolus is also launched
-        // independently so the site/insulin change logging below is never gated behind the
-        // (potentially long) prime completing — previously a prime would drop those records.
-        if (hasPrimeBolus) {
-            // Prime now rides the shared executor (one audited path): it logs the user entry, sets the
-            // PRIMING treatment + notes, and the profile switch is sequenced on prime success.
-            appScope.launch {
-                masterActionExecutor.deliverFillBolus(
-                    amount = state.insulinAfterConstraints,
-                    notes = notes,
-                    source = Sources.FillDialog,
-                    onError = { failure ->
-                        // The switch is chained to onSuccess, so a prime that did not happen silently skips it — but
-                        // the confirmation already promised it. Say so in the SAME message rather than two dialogs.
-                        // A prime dropped from the queue on purpose did not fail, so it must not carry the error title.
-                        reportAfterClose(
-                            if (failure.cancelled) CoreUiStrings.command_cancelled_title else CoreUiStrings.treatmentdeliveryerror,
-                            if (doProfileSwitch) rh.gs(CoreUiStrings.fill_prime_failed_insulin_not_switched, failure.comment) else failure.comment
-                        )
-                    },
-                    onSuccess = {
-                        // After successful prime, do profile switch if insulin changed
-                        if (doProfileSwitch) {
-                            appScope.launch {
-                                record(listOf(BatchAction.InsulinActivate(state.selectedInsulin!!)))
-                            }
-                        }
-                    }
-                )
-            }
-        }
-
+        // A combined edit belongs to one confirmation. Prepare no record and no switch before
+        // the pump result. A standalone change (including a self-priming patch) has no such wait.
         // Everything else goes to the master in ONE batch (#5416). On a client each batch is a round trip, and a
         // client runs one round trip at a time: a second one started meanwhile is refused at once as Busy, so with
         // one batch per item only one of them was recorded. The master applies the insulin switch first, then the
@@ -409,10 +379,37 @@ class FillDialogViewModel(
                     source = Sources.FillDialog
                 )
             )
-            // With a prime the switch waits for it (above). A client has no prime, so there it is always here.
-            if (doProfileSwitch && !hasPrimeBolus) add(BatchAction.InsulinActivate(state.selectedInsulin!!))
+            if (doProfileSwitch) add(BatchAction.InsulinActivate(state.selectedInsulin!!))
         }
-        if (actions.isNotEmpty()) appScope.launch { record(actions) }
+        if (!hasPrimeBolus) {
+            if (actions.isNotEmpty()) appScope.launch { record(actions) }
+            return
+        }
+        val finished = MutableStateFlow(false)
+        appScope.launch {
+            masterActionExecutor.deliverFillBolus(
+                amount = state.insulinAfterConstraints,
+                notes = notes,
+                source = Sources.FillDialog,
+                onError = { failure ->
+                    if (finished.compareAndSet(false, true)) {
+                        val reason = if (doProfileSwitch)
+                            rh.gs(CoreUiStrings.fill_prime_failed_insulin_not_switched, failure.comment)
+                        else failure.comment
+                        val message = if (state.siteChange || state.insulinCartridgeChange)
+                            reason + "\n\n" + rh.gs(UiStrings.apex9_fill_skipped)
+                        else reason
+                        reportAfterClose(
+                            if (failure.cancelled) CoreUiStrings.command_cancelled_title else CoreUiStrings.treatmentdeliveryerror,
+                            message
+                        )
+                    }
+                },
+                onSuccess = {
+                    if (finished.compareAndSet(false, true) && actions.isNotEmpty()) appScope.launch { record(actions) }
+                }
+            )
+        }
     }
 
     /**
@@ -432,9 +429,8 @@ class FillDialogViewModel(
         // what comes before anything is sent (not reachable, control disabled, cancelled) has no modal.
         val shownByModal = outcome is ActionProgress.Unconfirmed || (outcome is ActionProgress.Rejected && !outcome.reason.isNotDeliveryError())
         if (config.AAPSCLIENT && shownByModal) return
-        // The events alone are only logged, as in the Care dialog. The switch must be reported: the confirmation
-        // promised it, and every later IOB depends on the insulin in use.
         if (switchesInsulin) reportInsulinActivation(outcome)
+        else reportAfterClose(CoreUiStrings.careportal, rh.gs(UiStrings.apex9_fill_unconfirmed))
     }
 
     /**

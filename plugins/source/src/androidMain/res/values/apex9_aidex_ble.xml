@@ -1,0 +1,30 @@
+<resources>
+    <string name="aidex_ble_title">AiDEX BLE · Direct</string>
+    <string name="aidex_ble_description">Experimental source for an active transmitter. Readings go to AAPS and may affect the loop. Validate compatibility before use. If LumiFlex already provides glucose, keep its existing source selected.</string>
+    <string name="aidex_ble_off">No transmitter connected</string>
+    <string name="aidex_ble_search">Looking for the selected transmitter</string>
+    <string name="aidex_ble_connecting">Connecting over Bluetooth</string>
+    <string name="aidex_ble_pair">Waiting for pairing</string>
+    <string name="aidex_ble_waiting">Waiting for a fresh reading</string>
+    <string name="aidex_ble_live">Receiving readings</string>
+    <string name="aidex_ble_loading">Receiving readings and restoring history</string>
+    <string name="aidex_ble_signal">No fresh readings. Reconnecting automatically.</string>
+    <string name="aidex_ble_bond">Pairing failed. Verify the transmitter number and Android pairing.</string>
+    <string name="aidex_ble_clock">Sensor start time is missing or invalid. Check the original app.</string>
+    <string name="aidex_ble_permission">Bluetooth permission required</string>
+    <string name="aidex_ble_radio">Bluetooth unavailable</string>
+    <string name="aidex_ble_multiple">More than one device matches the number</string>
+    <string name="aidex_ble_unsupported">Unsupported sensor service</string>
+    <string name="aidex_ble_storage">Glucose storage failed</string>
+    <string name="aidex_ble_conflict">Conflicting glucose values for the same time. Check the source.</string>
+    <string name="aidex_ble_warning">AiDEX BLE. %1$s</string>
+    <string name="aidex_ble_at">Last measurement · %1$s</string>
+    <string name="aidex_ble_history">History processed · %1$d readings</string>
+    <string name="aidex_ble_incomplete">History recovery is incomplete</string>
+    <string name="aidex_ble_settings">Android settings</string>
+    <string name="aidex_ble_serial">Transmitter number</string>
+    <string name="aidex_ble_exclusive">This is my transmitter. No other app is connected to it.</string>
+    <string name="aidex_ble_connect">Connect</string>
+    <string name="aidex_ble_forget">Disconnect and forget locally</string>
+    <string name="aidex_ble_expired">The sensor session has ended. Check the transmitter.</string>
+</resources>

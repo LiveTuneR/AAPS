@@ -45,5 +45,8 @@ interface ReceiverStatusStore {
 
         val isAnyConnection: Boolean
             get() = mobileConnected || wifiConnected
+
+        val hasKnownSsid: Boolean
+            get() = ssidReadable && ssid.isNotBlank() && !ssid.equals("<unknown ssid>", ignoreCase = true)
     }
 }

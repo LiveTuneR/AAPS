@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_meal_split">Сразу %1$d г · Длительные %2$d г\nВсего %3$d г · Введено %4$d г</string>
+    <string name="apex9_food_open">Штрихкод и расчёт порции</string>
+    <string name="apex9_food_title">Углеводы в порции</string>
+    <string name="apex9_food_close">Закрыть расчёт</string>
+    <string name="apex9_camera">Камера</string>
+    <string name="apex9_gallery">Галерея</string>
+    <string name="apex9_food_optional">Наведите камеру на штрихкод или введите данные с упаковки.</string>
+    <string name="apex9_food_barcode">Штрихкод</string>
+    <string name="apex9_food_lookup">Найти</string>
+    <string name="apex9_food_privacy">При поиске в Open Food Facts передаётся только код. Фото обрабатывается на устройстве. Данные ODbL внесены пользователями. Сверьте их с этикеткой.</string>
+    <string name="apex9_food_bad_scan">Не удалось прочитать код. Проверьте доступ к камере или введите код вручную.</string>
+    <string name="apex9_food_missing">Продукт не найден. Заполните данные вручную.</string>
+    <string name="apex9_food_incomplete">Нет однозначных данных на 100 г или 100 мл. Сверьтесь с этикеткой.</string>
+    <string name="apex9_food_busy">Лимит запросов. Повторите позже или введите данные вручную.</string>
+    <string name="apex9_food_offline">Поиск недоступен. Можно заполнить поля вручную.</string>
+    <string name="apex9_food_label">Данные с упаковки</string>
+    <string name="apex9_food_name">Продукт</string>
+    <string name="apex9_food_unit">В чём указана порция на этикетке?</string>
+    <string name="apex9_food_g">г</string>
+    <string name="apex9_food_ml">мл</string>
+    <string name="apex9_food_density">Углеводы, г на 100 %1$s</string>
+    <string name="apex9_food_amount">Количество, %1$s</string>
+    <string name="apex9_food_dry">Если состав указан для сухого продукта, вводите вес до приготовления.</string>
+    <string name="apex9_food_add">Ещё один ингредиент</string>
+    <string name="apex9_food_undo">Вернуть предыдущий</string>
+    <string name="apex9_food_remove">Убрать ингредиент %1$d</string>
+    <string name="apex9_food_part">%1$d. %2$s · %3$s %4$s, %5$s г на 100 %4$s</string>
+    <string name="apex9_food_recipe">Готовое блюдо</string>
+    <string name="apex9_food_yield">Вес всего блюда, г</string>
+    <string name="apex9_food_share">Вес моей порции, г</string>
+    <string name="apex9_food_invalid">Проверьте вес блюда и порции. Порция не может быть больше всего блюда.</string>
+    <string name="apex9_food_check">Сверил состав, единицы и количество</string>
+    <string name="apex9_food_total">В порции ≈ %1$d г углеводов</string>
+    <string name="apex9_food_replace">Заменить %1$d г на %2$d г</string>
+    <string name="apex9_food_draft">Открыть в редакторе</string>
+    <string name="apex9_food_edit">Переносится только число в поле углеводов. Проверьте его в мастере.</string>
+    <string name="apex9_food_size_limit">Вне диапазона ввода. Проверьте количество.</string>
+</resources>

@@ -21,6 +21,8 @@ enum class StringNonKey(
     // matched against this pump's history. They still survive a restart - that is the preference
     // store, which `exportable` has nothing to do with.
     BolusInfoStorage(key = "key_bolus_storage", defaultValue = "", exportable = false),
+    // A display-only diagnostic from the local pump. Never synced or restored on another phone.
+    ApexLastDiagnostic(key = "apex9_last_diagnostic", defaultValue = "", exportable = false),
     /**
      * Which pump this phone is currently paired with. NOT exportable, and this is the flag that
      * decides whether a pump keeps delivering after an import.

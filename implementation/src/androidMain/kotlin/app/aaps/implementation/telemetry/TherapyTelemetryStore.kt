@@ -261,6 +261,7 @@ internal class TherapyTelemetryStore(
             val seen = HashSet<String>()
             val samples = sortedMapOf<Long,JSONObject>()
             val summary = TherapyMinuteSummary()
+            val forecasts = ForecastAudit()
             val decisionIds = HashSet<String>()
             var duplicateDecisions = 0L
             var corrupt = 0L
@@ -288,6 +289,7 @@ internal class TherapyTelemetryStore(
                         periodLast = maxOf(periodLast ?: timestamp,timestamp)
                         val data = record.getJSONObject("data")
                         summary.accept(record)
+                        forecasts.accept(record)
                         count++
                         writers.getValue("telemetry.jsonl").appendLine(record.toString())
                         when (type) {
@@ -311,12 +313,13 @@ internal class TherapyTelemetryStore(
             } finally { writers.values.forEach { it.close() } }
             File(temp,"settings-snapshots.json").writeText(JSONObject().put("schemaVersion",1)
                 .put("contextBeforePeriod",JSONArray(carryInSettings)).put("records",settings).toString())
-            summary.write(File(temp,"therapy-minute.csv"),from,to)
+            summary.write(File(temp,"therapy-minute.csv"),from,to,File(temp,"therapy-decisions.csv"))
             // Infer a minute only from a strong sequence of valid AiDEX-format samples.
             val minuteCadence = expectedInterval == null && samples.size >= 10 &&
                 samples.values.all { it.getJSONObject("data").optString("sourceSensor") == "AIDEX" } &&
                 samples.keys.zipWithNext().count { (a, b) -> b - a in 55_000L..65_000L } * 5 >= (samples.size - 1) * 4
             val cadence = expectedInterval ?: if (minuteCadence) 60_000L else null
+            forecasts.write(File(temp, "therapy-forecast.csv"), from, to, cadence)
             val gaps = JSONArray()
             if (cadence != null) {
                 if (samples.isEmpty()) {

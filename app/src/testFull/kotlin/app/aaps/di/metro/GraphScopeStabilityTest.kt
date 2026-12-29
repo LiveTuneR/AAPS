@@ -6,6 +6,8 @@ import app.aaps.di.metro.GraphScopeStabilityTest.Companion.SINGLE_INSTANCE
 import app.aaps.di.metro.GraphScopeStabilityTest.Companion.UNREADABLE
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 
 /**
  * Which graph accessors hand back the **same instance** on two reads, pinned.
@@ -34,8 +36,9 @@ import org.junit.jupiter.api.Test
 class GraphScopeStabilityTest {
 
     @Test
-    fun `graph scoping is unchanged`() {
-        val root = testRoot()
+    fun `graph scoping is unchanged`(@TempDir privateDirectory: File) {
+        // The Apex driver's operation journal needs the same private storage as PumpDriverBucketTest.
+        val root = testRoot(privateDirectory)
         val accessors = root.javaClass.methods
             .filter { it.parameterCount == 0 && it.name.startsWith("get") && it.declaringClass != Any::class.java }
             // `foo$annotations` is a synthetic Kotlin method carrying the property's annotations. It is
@@ -224,6 +227,7 @@ class GraphScopeStabilityTest {
             "storeDataForDb",
             "tddCalculator",
             "temporaryBasalStorage",
+            "therapyTelemetryCollector",
             "tidepoolRepository",
             "tidepoolUploader",
             "tirCalculator",

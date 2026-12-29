@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_fill_skipped">Выбранные смены расходников не записаны. Если вы их заменили, проверьте историю и отметьте замену отдельно.</string>
+    <string name="apex9_fill_unconfirmed">Запись смены расходников не подтверждена. Проверьте историю.</string>
+    <string name="apex9_open_cgm">Открыть приложение CGM</string>
+    <string name="apex9_cgm_title">Приложение сенсора</string>
+    <string name="apex9_cgm_missing">Не найдено доступных приложений Lumiflex, Juggluco, Sibionics или xDrip+.</string>
+    <string name="apex9_cgm_failed">Не удалось открыть приложение. Проверьте, что оно установлено и доступно.</string>
+    <string name="apex9_watch">Часы · только наблюдение</string>
+    <string name="apex9_bpm">Пульс в среднем %1$d уд/мин</string>
+    <string name="apex9_motion">Последний шаг %1$s</string>
+    <string name="apex9_forecast">Как рассчитан SMB</string>
+    <string name="apex9_rise">Рост CGM за 10 мин</string>
+    <string name="apex9_sample">Глюкоза на входе</string>
+    <string name="apex9_minimum">Расчётный минимум</string>
+    <string name="apex9_guard">Защитный прогноз</string>
+    <string name="apex9_end">Конечный прогноз</string>
+    <string name="apex9_near">Сценарии от момента расчёта</string>
+    <string name="apex9_timing">Минимум учитывает и дальний прогноз. В таблице показан ближайший час.</string>
+    <string name="apex9_help">COB учитывает активные углеводы. UAM моделирует необъявленную еду. IOB отражает действие активного инсулина. Запрос не подтверждает подачу.</string>
+    <string name="apex9_inactive">Условия SMB не выполнены</string>
+    <string name="apex9_low">Сработала защита от снижения</string>
+    <string name="apex9_delta">Слишком быстрое изменение глюкозы</string>
+    <string name="apex9_iob">Достигнут предел активного инсулина</string>
+    <string name="apex9_interval">Ожидание интервала после болюса</string>
+    <string name="apex9_step">Расчёт меньше шага помпы</string>
+    <string name="apex9_none">Запроса SMB нет</string>
+    <string name="apex9_none_required">По расчёту нет потребности в дополнительном инсулине</string>
+    <string name="apex9_request">SMB запрошен, итог проверки неизвестен</string>
+    <string name="apex9_held">После проверок запрос обнулён</string>
+    <string name="apex9_approved">Запрос SMB прошёл проверку</string>
+    <string name="apex9_adjusted">Размер запроса изменён при проверке</string>
+    <string name="apex9_partial">Активный инсулин ограничил расчёт</string>
+    <string name="apex9_limit">Достигнут предел одного SMB</string>
+    <string name="apex9_stamp">Расчёт</string>
+    <string name="apex9_old">Нет актуального прогноза SMB для этой точки</string>
+    <string name="apex9_rise_help">Наблюдение по непрерывному ряду CGM. На подачу инсулина не влияет.</string>
+    <string name="apex9_minute">мин</string>
+    <string name="apex9_before">SMB до проверки</string>
+    <string name="apex9_after">SMB после проверки</string>
+</resources>

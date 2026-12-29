@@ -15,11 +15,17 @@ import app.aaps.core.interfaces.nsclient.ProcessedDeviceStatusData
 import app.aaps.core.interfaces.pump.PumpStatusProvider
 import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.receivers.ReceiverStatusStore
+import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.interfaces.utils.TrendCalculator
 import app.aaps.core.objects.runningMode.RunningModeGuard
 import app.aaps.core.objects.wizard.QuickWizard
 import app.aaps.shared.tests.TestBaseWithProfile
+import app.aaps.core.data.model.TB
+import app.aaps.core.interfaces.profile.ProfileFunction
+import app.aaps.core.interfaces.profile.EffectiveProfile
+import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verify
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.BeforeEach
@@ -77,6 +83,35 @@ class DataHandlerMobileGraphDataTest : TestBaseWithProfile() {
         }.toMutableList()
     }
 
+    @Test fun absoluteGraphRatesDoNotReadProfilesForTheSixtySixTimeSlots() = runTest {
+        val profiles = mock<ProfileFunction>()
+        val temp = TB(timestamp = 0, duration = 21_600_000L, type = TB.Type.NORMAL, isAbsolute = true, rate = 0.75)
+        repeat(66) { slot ->
+            val amount = with(sut) { temp.wearGraphRate(slot * 300_000L, profiles) }
+            assertThat(amount).isEqualTo(temp.rate)
+        }
+        verifyNoInteractions(profiles)
+    }
+
+    @Test fun percentGraphRatesUseTheRightProfileOnBothSidesOfASwitch() = runTest {
+        val profiles = mock<ProfileFunction>()
+        val before = mock<EffectiveProfile>()
+        val after = mock<EffectiveProfile>()
+        whenever(profiles.getProfile(300_000L)).thenReturn(before)
+        whenever(profiles.getProfile(600_000L)).thenReturn(after)
+        whenever(before.getBasal(300_000L)).thenReturn(1.0)
+        whenever(after.getBasal(600_000L)).thenReturn(2.0)
+        val temp = TB(timestamp = 0, duration = 21_600_000L, type = TB.Type.NORMAL, isAbsolute = false, rate = 60.0)
+        with(sut) {
+            assertThat(temp.wearGraphRate(300_000L, profiles)).isEqualTo(0.6)
+            assertThat(temp.wearGraphRate(600_000L, profiles)).isEqualTo(1.2)
+            assertThat(temp.wearGraphRate(900_000L, profiles)).isNull()
+        }
+        verify(profiles).getProfile(300_000L)
+        verify(profiles).getProfile(600_000L)
+        verify(profiles).getProfile(900_000L)
+    }
+
     // The table is built BEFORE the stubbing line: bucketedTable() reads the dateUtil spy, and a spy
     // call inside whenever(...).thenReturn(...) is an "unfinished stubbing" to Mockito.
     @Test fun `graph data holds only the last 6 h of a 34 h table`() = runTest {
@@ -91,6 +126,25 @@ class DataHandlerMobileGraphDataTest : TestBaseWithProfile() {
         // 6 h of 5 min buckets, give or take the bucket on the boundary
         assertThat(graph.entries.size).isAtMost(6 * 12 + 1)
         assertThat(graph.entries.size).isAtLeast(6 * 12 - 1)
+    }
+
+    @Test fun `wire size stays proportional to the displayed six hours and retains the latest sample`() = runTest {
+        val source = bucketedTable(hours = 34)
+        whenever(ads.getBucketedDataTableCopy()).thenReturn(source)
+        val graph = requireNotNull(sut.buildGraphData())
+        val recent = graph.entries
+        val sample = recent.first()
+        val all = EventData.GraphData(ArrayList(source.map { sample.copy(timeStamp = it.timestamp) }))
+        // Same fields and values on both sides, so only the number of timestamps differs.
+        val cut = EventData.GraphData(ArrayList(recent.map { sample.copy(timeStamp = it.timeStamp) }))
+        val fullBytes = all.serialize().encodeToByteArray().size
+        val cutBytes = cut.serialize().encodeToByteArray().size
+        val sent = graph.serialize()
+        val restored = EventData.deserialize(sent) as EventData.GraphData
+        assertThat(restored.entries.map { it.timeStamp }).containsExactlyElementsIn(recent.map { it.timeStamp }).inOrder()
+        assertThat(restored.entries.first().timeStamp).isEqualTo(source.first().timestamp)
+        assertThat(cutBytes * 5).isLessThan(fullBytes)
+        println("WEAR_WINDOW fullRows=${source.size} sixHourRows=${recent.size} fullBytes=$fullBytes sixHourBytes=$cutBytes")
     }
 
     @Test fun `a table shorter than 6 h goes out whole`() = runTest {

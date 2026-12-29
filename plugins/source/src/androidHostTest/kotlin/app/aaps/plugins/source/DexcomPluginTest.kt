@@ -31,6 +31,8 @@ class DexcomPluginTest : TestBaseWithProfile() {
 
         val allPermissions = dexcomPlugin.requiredPermissions().flatMap { it.permissions }
         assertThat(allPermissions).contains(DexcomPlugin.PERMISSION)
+        // A denied runtime permission can be requested again or routed to app settings by the shared UI.
+        assertThat(dexcomPlugin.requiredPermissions().single { DexcomPlugin.PERMISSION in it.permissions }.special).isFalse()
     }
 
     @Test

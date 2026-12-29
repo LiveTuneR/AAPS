@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import app.aaps.core.data.format.NumberFormat
 import app.aaps.core.data.format.NumberFormatPlatform
@@ -47,6 +49,7 @@ fun AdaptiveUnitDoublePreferenceItem(
     if (!visibility.visible || (preferences.simpleMode && unitKey.defaultedBySM)) return
 
     val state = rememberUnitDoublePreferenceState(unitKey)
+    val invalid = remember(unitKey, state.displayValue) { mutableStateOf(false) }
     val theme = LocalPreferenceTheme.current
 
     // Convert min/max values from mg/dL to current units using ProfileUtil
@@ -96,7 +99,7 @@ fun AdaptiveUnitDoublePreferenceItem(
                 if (visibility.enabled) {
                     // Format with appropriate precision and update state
                     val formatted = NumberFormat.withDecimalsHalfUp(decimalPlaces).format(newValue, NumberFormatPlatform.SEPARATOR_DOT)
-                    state.updateDisplayValue(formatted)
+                    invalid.value = !state.updateDisplayValue(formatted)
                 }
             },
             valueRange = minDisplay..maxDisplay,
@@ -107,6 +110,10 @@ fun AdaptiveUnitDoublePreferenceItem(
             dialogLabel = stringResource(effectiveTitle),
             dialogSummary = summary,
             enabled = visibility.enabled
+        )
+        if (invalid.value) Text(
+            text = stringResource(CoreUiStrings.apex9_marks_order),
+            color = androidx.compose.material3.MaterialTheme.colorScheme.error
         )
     }
 }

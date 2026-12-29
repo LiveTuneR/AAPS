@@ -117,6 +117,17 @@ class BolusWizardTest : TestBaseWithProfile() {
     // Group 1: Basic tests (existing, kept as-is)
     // ==========================================
 
+    @Test fun noActiveTempTargetCannotBeRecordedAsUsed() = runBlocking {
+        whenever(profileFunction.getUnits()).thenReturn(app.aaps.core.data.model.GlucoseUnit.MGDL)
+        val profile = setupProfile(4.0, 8.0, 20.0, 12.0)
+        val wizard = createWizard().doCalc(
+            profile, "", null, 20, 0.0, 4.2, 0.0, 100,
+            useBg = true, useCob = true, includeBolusIOB = true, includeBasalIOB = true,
+            useSuperBolus = false, useTT = true, useTrend = false, useAlarm = false
+        )
+        assertThat(wizard.createBolusCalculatorResult().wasTempTargetUsed).isFalse()
+    }
+
     @Test
         /** Should calculate the same bolus when different blood glucose but both in target range */
     fun shouldCalculateTheSameBolusWhenBGsInRange() = runBlocking {

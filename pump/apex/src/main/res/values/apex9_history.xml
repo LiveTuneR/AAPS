@@ -1,0 +1,13 @@
+<resources>
+    <string name="apex_history_multiple">Multiple matches. Delivery is uncertain.</string>
+    <string name="apex_history_used">Entry already used for a different bolus. Delivery is uncertain.</string>
+    <string name="apex_history_recheck">Check the full history again.</string>
+    <string name="apex_history_regressed">The pump returned an empty or older journal. Delivery is uncertain.</string>
+    <string name="apex_alarm_daily_limit">Daily limit reached</string>
+    <string name="apex_alarm_number">Pump code %1$s</string>
+    <string name="apex_alarm_check_pump">Code %1$s. Check the pump display and insulin level.</string>
+    <string name="apex_alarm_codes">Active alarm codes</string>
+    <string name="apex_pump_clock">Pump time at last reading</string>
+    <string name="apex_temp_until">Temp basal ends</string>
+    <string name="apex_status_overdue">Apex is connected but pump status has not been updated for five minutes. Check the pump.</string>
+</resources>

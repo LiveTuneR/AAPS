@@ -15,6 +15,7 @@ import app.aaps.core.interfaces.rx.events.EventMobileToWear
 import app.aaps.core.interfaces.rx.events.EventMobileToWearWatchface
 import app.aaps.core.interfaces.rx.events.EventWearUpdateGui
 import app.aaps.core.interfaces.rx.weardata.EventData
+import app.aaps.core.data.diagnostics.EnergyRuntimeCounters
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.plugins.sync.wear.WearPlugin
 import com.google.android.gms.tasks.Tasks
@@ -56,6 +57,7 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
     private val dataClient by lazy { Wearable.getDataClient(this) }
     private val messageClient by lazy { Wearable.getMessageClient(this) }
     private val capabilityClient by lazy { Wearable.getCapabilityClient(this) }
+    private val graphs = WearGraphDelivery()
     //private val nodeClient by lazy { Wearable.getNodeClient(this) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -75,7 +77,18 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
         // lives on the service's scope and the send goes back to IO.
         rxBus.toFlow(EventMobileToWear::class)
             .collectResilient(scope, aapsLogger, LTag.WEAR, start = CoroutineStart.UNDISPATCHED) {
-                withContext(Dispatchers.IO) { sendMessage(rxPath, it.payload.serialize()) }
+                withContext(Dispatchers.IO) {
+                    val node = transcriptionNodeId ?: return@withContext
+                    val body = it.payload.serialize()
+                    val graph = if (it.payload is EventData.GraphData) {
+                        graphs.begin(node, body, android.os.SystemClock.elapsedRealtime(), it.routineGraph)
+                            ?: run {
+                                EnergyRuntimeCounters.add("wear.graph.identical")
+                                return@withContext
+                            }
+                    } else null
+                    sendMessage(node, rxPath, body, graph)
+                }
             }
         rxBus.toFlow(EventMobileToWearWatchface::class)
             .collectResilient(scope, aapsLogger, LTag.WEAR, start = CoroutineStart.UNDISPATCHED) {
@@ -103,9 +116,23 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
         if (wearPlugin.isEnabled()) {
             when (messageEvent.path) {
                 rxPath          -> {
-                    aapsLogger.debug(LTag.WEAR, "onMessageReceived rxPath: ${String(messageEvent.data)}")
+                    aapsLogger.debug(LTag.WEAR, "onMessageReceived rxPath: ${messageEvent.data.size} bytes")
                     val command = EventData.deserialize(String(messageEvent.data))
                     rxBus.send(command.also { it.sourceNodeId = messageEvent.sourceNodeId })
+                    val kind = when (command) {
+                        is EventData.ActionHeartRate -> "pulse"
+                        is EventData.ActionStepsRate -> if (command.allStepWindows) "batch" else "step"
+                        else -> return
+                    }
+                    EnergyRuntimeCounters.add("wear.rx.$kind.packets")
+                    EnergyRuntimeCounters.add("wear.rx.$kind.bytes", messageEvent.data.size.toLong())
+                    val measured = when (command) {
+                        is EventData.ActionHeartRate -> command.lastSampleAt
+                        is EventData.ActionStepsRate -> command.lastStepAt
+                        else -> 0L
+                    }
+                    val now = System.currentTimeMillis()
+                    if (measured in 1..now) EnergyRuntimeCounters.duration("wear.rx.$kind.age", now - measured)
                 }
 
                 rxWatchfacePath -> {
@@ -117,7 +144,7 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
         }
     }
 
-    private var transcriptionNodeId: String? = null
+    @Volatile private var transcriptionNodeId: String? = null
 
     private fun updateTranscriptionCapability() {
         try {
@@ -126,12 +153,15 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
             )
             aapsLogger.debug(LTag.WEAR, "Nodes: ${capabilityInfo.nodes.joinToString(", ") { it.displayName + "(" + it.id + ")" }}")
             val bestNode = pickBestNodeId(capabilityInfo.nodes)
+            graphs.reset()
             transcriptionNodeId = bestNode?.id
             wearPlugin.updateConnectedDevice(bestNode?.displayName)
             rxBus.send(EventWearUpdateGui())
             aapsLogger.debug(LTag.WEAR, "Selected node: ${bestNode?.displayName} $transcriptionNodeId")
-            rxBus.send(EventMobileToWear(EventData.ActionPing(System.currentTimeMillis())))
-            rxBus.send(EventData.ActionResendData("WatchUpdaterService"))
+            if (wearPlugin.isEnabled()) {
+                if (bestNode != null) rxBus.send(EventMobileToWear(EventData.ActionPing(System.currentTimeMillis())))
+                if (wearPlugin.needsSnapshot()) rxBus.send(EventData.ActionResendData("WatchUpdaterService"))
+            }
         } catch (_: Exception) {
             fabricPrivacy.logCustom("WearOS_unsupported")
         }
@@ -165,18 +195,23 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
         }
     }
 
-    private fun sendMessage(path: String, data: String?) {
-        // Size only, like the ByteArray overload: the full GraphData payload copied into a log string
-        // on every resend was a cost of its own.
-        aapsLogger.debug(LTag.WEAR, "sendMessage: $path ${data?.length ?: 0}")
-        transcriptionNodeId?.also { nodeId ->
-            messageClient
-                .sendMessage(nodeId, path, data?.toByteArray() ?: byteArrayOf()).apply {
-                    addOnSuccessListener { }
-                    addOnFailureListener {
-                        aapsLogger.debug(LTag.WEAR, "sendMessage:  $path failure")
-                    }
-                }
+    private fun sendMessage(node: String, path: String, data: String, graph: WearGraphDelivery.Attempt?) {
+        val payload = data.toByteArray()
+        if (transcriptionNodeId != node) return
+        aapsLogger.debug(LTag.WEAR, "sendMessage: $path ${payload.size}")
+        EnergyRuntimeCounters.add("wear.tx.attempts")
+        EnergyRuntimeCounters.add("wear.tx.bytes", payload.size.toLong())
+        if (graph != null) {
+            EnergyRuntimeCounters.add("wear.graph.attempts")
+            EnergyRuntimeCounters.add("wear.graph.bytes", payload.size.toLong())
+        }
+        messageClient.sendMessage(node, path, payload).addOnCompleteListener { result ->
+            if (graph != null) graphs.complete(graph, result.isSuccessful)
+            if (result.isSuccessful) EnergyRuntimeCounters.add("wear.tx.accepted")
+            else {
+                EnergyRuntimeCounters.add("wear.tx.failed")
+                aapsLogger.debug(LTag.WEAR, "sendMessage: $path failure")
+            }
         }
     }
 

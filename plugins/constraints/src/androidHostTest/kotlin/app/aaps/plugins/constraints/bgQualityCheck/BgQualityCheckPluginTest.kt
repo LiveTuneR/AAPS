@@ -42,6 +42,23 @@ class BgQualityCheckPluginTest : TestBase() {
     }
 
     @Test
+    fun duplicateCheckCoversTheLastPairEvenWithOnlyTwoReadings() {
+        fun sample(age: Long, value: Double) = GV(timestamp = now - age, raw = null, noise = null, value = value,
+            sourceSensor = SourceSensor.AIDEX, trendArrow = TrendArrow.NONE)
+        val latest = sample(0, 100.0)
+        val low = sample(20_000, 39.0)
+        whenever(autosensDataStore.getBgReadingsDataTableCopy()).thenReturn(mutableListOf(latest, low))
+        plugin.processBgData()
+        assertThat(plugin.state).isEqualTo(BgQualityCheck.State.DOUBLED)
+        whenever(autosensDataStore.getBgReadingsDataTableCopy()).thenReturn(mutableListOf(latest, sample(60_000, 110.0)))
+        plugin.processBgData()
+        assertThat(plugin.state).isNotEqualTo(BgQualityCheck.State.DOUBLED)
+        whenever(autosensDataStore.getBgReadingsDataTableCopy()).thenReturn(mutableListOf(latest, sample(60_000, 110.0), sample(61_000, 112.0)))
+        plugin.processBgData()
+        assertThat(plugin.state).isEqualTo(BgQualityCheck.State.DOUBLED)
+    }
+
+    @Test
     fun runTest() {
         whenever(autosensDataStore.lastUsed5minCalculation).thenReturn(null)
         plugin.processBgData()

@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
@@ -47,6 +48,13 @@ import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.AppScope
 import kotlin.math.min
 
+// Android can reuse a characteristic's byte array before the serial dispatcher runs.
+// Copy at the callback boundary, before queueing work. Ownership is checked on dispatch.
+internal fun CoroutineScope.dispatchApexFrame(buffer: ByteArray?, consume: (ByteArray) -> Unit) {
+    val snapshot = buffer?.takeIf { it.isNotEmpty() }?.copyOf() ?: return
+    launch { consume(snapshot) }
+}
+
 @dev.zacsweers.metro.ContributesBinding(AppScope::class, binding = dev.zacsweers.metro.binding<ApexTransport>())
 @SingleIn(AppScope::class)
 class ApexBLE @Inject constructor(
@@ -69,7 +77,8 @@ class ApexBLE @Inject constructor(
         private const val NOTIFICATION_SETTLE_MS = 1_000L
     }
 
-    private val bluetoothAdapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+    // Enumerating the available drivers at startup must not need a Bluetooth stack.
+    private val bluetoothAdapter by lazy { context.getSystemService(BluetoothManager::class.java)?.adapter }
     private val dispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ApexBluetooth").apply { isDaemon = true }
     }.asCoroutineDispatcher()
@@ -89,7 +98,7 @@ class ApexBLE @Inject constructor(
     private var lastCommand: PumpCommand? = null
     private var connectTimeoutJob: kotlinx.coroutines.Job? = null
     private var writeAck: CompletableDeferred<Int>? = null
-    private var scanning = false
+    private var activeScanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
 
     override fun setCallback(callback: ApexBluetoothCallback?) {
@@ -130,22 +139,38 @@ class ApexBLE @Inject constructor(
             failCurrent("serial_missing")
             return
         }
-        if (!isBluetoothUsable()) {
-            failCurrent("bluetooth_unavailable")
-            return
-        }
-
-        setStatus(Status.CONNECTING)
-        apexDriverStatus.updateConnectionState(ApexDriverStatus.ConnectionState.Connecting)
-        connectTimeoutJob = scope.launch {
-            delay(CONNECT_TIMEOUT_MS)
-            if (_status == Status.CONNECTING && activeGeneration == generation) {
-                failCurrent("connect_timeout")
+        setupStep("connect") {
+            if (!isBluetoothUsable()) {
+                failCurrent("bluetooth_unavailable")
+                return
             }
-        }
 
-        val address = preferences.get(ApexStringKey.BluetoothAddress)
-        if (address.isBlank()) startScan(serial) else connectAddress(address)
+            setStatus(Status.CONNECTING)
+            apexDriverStatus.updateConnectionState(ApexDriverStatus.ConnectionState.Connecting)
+            connectTimeoutJob = scope.launch {
+                delay(CONNECT_TIMEOUT_MS)
+                if (_status == Status.CONNECTING && activeGeneration == generation) {
+                    failCurrent("connect_timeout")
+                }
+            }
+
+            val address = preferences.get(ApexStringKey.BluetoothAddress)
+            if (address.isBlank()) startScan(serial) else connectAddress(address)
+        }
+    }
+
+    // Bluetooth may be turned off or a permission revoked between two callbacks.
+    // End only the current setup, without retrying a command or dropping a valid address.
+    private inline fun setupStep(step: String, action: () -> Unit) {
+        try {
+            action()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: SecurityException) {
+            failCurrent("${step}_permission_lost")
+        } catch (_: IllegalStateException) {
+            failCurrent("${step}_unavailable")
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -161,17 +186,15 @@ class ApexBLE @Inject constructor(
             ScanFilter.Builder().setServiceUuid(WRITE_SERVICE).build(),
         )
         val generation = activeGeneration
-        val callback = createScanCallback(generation)
+        val callback = createScanCallback(generation, serial)
         try {
             scanCallback = callback
-            scanning = true
+            activeScanner = scanner
             scanner.startScan(filters, scanSettings, callback)
             trace.record("ble_scan_started", generation)
             aapsLogger.debug(LTag.PUMPBTCOMM, "Apex scan started gen=$generation")
         } catch (error: Exception) {
-            scanCallback = null
-            scanning = false
-            aapsLogger.error(LTag.PUMPBTCOMM, "Apex scan start failed: ${error.message}")
+            aapsLogger.error(LTag.PUMPBTCOMM, "Apex scan start failed: ${error.javaClass.simpleName}")
             failCurrent("scan_start_failed")
         }
     }
@@ -193,8 +216,8 @@ class ApexBLE @Inject constructor(
             trace.record("ble_gatt_created", activeGeneration)
             aapsLogger.debug(LTag.PUMPBTCOMM, "Apex GATT created gen=$activeGeneration")
         } catch (error: Exception) {
-            aapsLogger.error(LTag.PUMPBTCOMM, "Apex GATT setup failed: ${error.message}")
-            preferences.put(ApexStringKey.BluetoothAddress, "")
+            aapsLogger.error(LTag.PUMPBTCOMM, "Apex GATT setup failed: ${error.javaClass.simpleName}")
+            if (error is IllegalArgumentException) preferences.put(ApexStringKey.BluetoothAddress, "")
             failCurrent("gatt_setup_failed")
         }
     }
@@ -244,7 +267,7 @@ class ApexBLE @Inject constructor(
                     gatt.writeCharacteristic(characteristic)
                 }
             } catch (error: Exception) {
-                aapsLogger.error(LTag.PUMPBTCOMM, "Apex write failed: ${error.message}")
+                aapsLogger.error(LTag.PUMPBTCOMM, "Apex write failed: ${error.javaClass.simpleName}")
                 false
             }
 
@@ -266,9 +289,9 @@ class ApexBLE @Inject constructor(
         return ApexTransportWriteOutcome.ISSUED_CONFIRMED_BY_GATT
     }
 
-    private fun onPumpData(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-        scope.launch {
-            if (!isCurrent(gatt) || characteristic.uuid != READ_UUID) return@launch
+    private fun onPumpData(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, buffer: ByteArray?) {
+        scope.dispatchApexFrame(buffer) { value ->
+            if (!isCurrent(gatt) || characteristic.uuid != READ_UUID) return@dispatchApexFrame
             aapsLogger.debug(LTag.PUMPBTCOMM, "PUMP <- bytes=${value.size}")
             try {
                 if (lastCommand?.isCompleteCommand() == false) {
@@ -277,7 +300,7 @@ class ApexBLE @Inject constructor(
                     lastCommand = PumpCommand(value)
                 } else {
                     aapsLogger.error(LTag.PUMPBTCOMM, "Invalid Apex frame length=${value.size}")
-                    return@launch
+                    return@dispatchApexFrame
                 }
 
                 while (lastCommand?.isCompleteCommand() == true) {
@@ -285,7 +308,7 @@ class ApexBLE @Inject constructor(
                     if (!command.verify()) {
                         aapsLogger.error(LTag.PUMPBTCOMM, "Invalid Apex checksum id=${command.id?.name}")
                         lastCommand = null
-                        return@launch
+                        return@dispatchApexFrame
                     }
                     callback?.onPumpCommand(activeGeneration, command)
                     lastCommand = command.trailing
@@ -309,7 +332,7 @@ class ApexBLE @Inject constructor(
         }
         when (newState) {
             BluetoothGatt.STATE_CONNECTED -> {
-                if (!gatt.discoverServices()) failCurrent("discover_not_issued")
+                if (_status == Status.CONNECTING && !gatt.discoverServices()) failCurrent("discover_not_issued")
             }
             BluetoothGatt.STATE_DISCONNECTED -> failCurrent("gatt_disconnected")
         }
@@ -317,7 +340,7 @@ class ApexBLE @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun handleServicesDiscovered(gatt: BluetoothGatt, gattStatus: Int) {
-        if (!isCurrent(gatt)) return
+        if (!isCurrent(gatt) || _status != Status.CONNECTING) return
         if (gattStatus != BluetoothGatt.GATT_SUCCESS ||
             gatt.getService(READ_SERVICE.uuid) == null ||
             gatt.getService(WRITE_SERVICE.uuid) == null
@@ -330,7 +353,7 @@ class ApexBLE @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun handleMtuChanged(gatt: BluetoothGatt, negotiatedMtu: Int, gattStatus: Int) {
-        if (!isCurrent(gatt)) return
+        if (!isCurrent(gatt) || _status != Status.CONNECTING) return
         writeCharacteristic = gatt.getService(WRITE_SERVICE.uuid)?.getCharacteristic(WRITE_UUID)
         readCharacteristic = gatt.getService(READ_SERVICE.uuid)?.getCharacteristic(READ_UUID)
         val read = readCharacteristic
@@ -346,7 +369,7 @@ class ApexBLE @Inject constructor(
     }
 
     private suspend fun handleDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, gattStatus: Int) {
-        if (!isCurrent(gatt) || descriptor.uuid != CCC_UUID) return
+        if (!isCurrent(gatt) || _status != Status.CONNECTING || descriptor.uuid != CCC_UUID) return
         if (gattStatus != BluetoothGatt.GATT_SUCCESS) {
             failCurrent("notification_failed_$gattStatus")
             return
@@ -417,11 +440,11 @@ class ApexBLE @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun stopScan() {
-        if (!scanning) return
+        val scanner = activeScanner ?: return
         val callback = scanCallback
+        activeScanner = null
         scanCallback = null
-        try { callback?.let { bluetoothAdapter?.bluetoothLeScanner?.stopScan(it) } } catch (_: Exception) { }
-        scanning = false
+        try { callback?.let { scanner.stopScan(it) } } catch (_: Exception) { }
     }
 
     private fun setStatus(status: Status) {
@@ -433,10 +456,6 @@ class ApexBLE @Inject constructor(
 
     @SuppressLint("MissingPermission")
     private fun isBluetoothUsable(): Boolean {
-        if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
-            aapsLogger.error(LTag.PUMPBTCOMM, "Bluetooth adapter is unavailable or disabled")
-            return false
-        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED ||
                 ActivityCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
@@ -448,20 +467,24 @@ class ApexBLE @Inject constructor(
             aapsLogger.error(LTag.PUMPBTCOMM, "Location permission for BLE scan is missing")
             return false
         }
+        if (bluetoothAdapter?.isEnabled != true) {
+            aapsLogger.error(LTag.PUMPBTCOMM, "Bluetooth adapter is unavailable or disabled")
+            return false
+        }
         return true
     }
 
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            scope.launch { handleConnectionState(gatt, status, newState) }
+            scope.launch { setupStep("discovery") { handleConnectionState(gatt, status, newState) } }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            scope.launch { handleServicesDiscovered(gatt, status) }
+            scope.launch { setupStep("services") { handleServicesDiscovered(gatt, status) } }
         }
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            scope.launch { handleMtuChanged(gatt, mtu, status) }
+            scope.launch { setupStep("mtu") { handleMtuChanged(gatt, mtu, status) } }
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
@@ -493,24 +516,30 @@ class ApexBLE @Inject constructor(
         }
     }
 
-    private fun createScanCallback(generation: Long): ScanCallback {
+    private fun createScanCallback(generation: Long, serial: String): ScanCallback {
         lateinit var callback: ScanCallback
         callback = object : ScanCallback() {
             @SuppressLint("MissingPermission")
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 scope.launch {
-                    if (generation != activeGeneration || _status != Status.CONNECTING || !scanning || scanCallback !== callback) return@launch
-                    val expectedName = "APEX${preferences.get(ApexStringKey.SerialNumber)}"
-                    if (result.device.name != expectedName) return@launch
-                    stopScan()
-                    preferences.put(ApexStringKey.BluetoothAddress, result.device.address)
-                    connectAddress(result.device.address)
+                    if (generation != activeGeneration || _status != Status.CONNECTING || scanCallback !== callback) return@launch
+                    setupStep("scan_result") {
+                        if (preferences.get(ApexStringKey.SerialNumber) != serial) {
+                            failCurrent("scan_identity_changed")
+                            return@launch
+                        }
+                        if (result.device.name != "APEX$serial") return@launch
+                        val address = result.device.address
+                        stopScan()
+                        preferences.put(ApexStringKey.BluetoothAddress, address)
+                        connectAddress(address)
+                    }
                 }
             }
 
             override fun onScanFailed(errorCode: Int) {
                 scope.launch {
-                    if (generation != activeGeneration || !scanning || scanCallback !== callback) return@launch
+                    if (generation != activeGeneration || scanCallback !== callback) return@launch
                     failCurrent("scan_failed_$errorCode")
                 }
             }
@@ -518,9 +547,9 @@ class ApexBLE @Inject constructor(
         return callback
     }
 
-    private val scanSettings = ScanSettings.Builder()
-        .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-        .build()
+    private val scanSettings by lazy {
+        ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+    }
 
     enum class Status {
         DISCONNECTED,

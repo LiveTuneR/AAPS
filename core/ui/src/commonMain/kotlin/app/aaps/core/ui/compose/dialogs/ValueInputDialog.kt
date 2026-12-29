@@ -3,6 +3,8 @@ package app.aaps.core.ui.compose.dialogs
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -148,7 +150,7 @@ fun ValueInputDialog(
         onDismissRequest = onDismiss,
         title = label?.let { { Text(it) } },
         text = {
-            Column {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (summary != null) {
                     Text(
                         text = summary,

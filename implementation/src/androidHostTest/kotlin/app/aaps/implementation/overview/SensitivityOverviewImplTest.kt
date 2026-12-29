@@ -82,6 +82,17 @@ class SensitivityOverviewImplTest : TestBaseWithProfile() {
         baseText.gs(CoreUiStrings.isf_effective, effectiveProfile.getProfileIsfMgdl() / ratio)
 
     @Test
+    fun rejectedSensitivityIsNotShownAsOneHundredPercent() = runBlocking {
+        val row = mock<AutosensData>()
+        whenever(row.autosensResult).thenReturn(AutosensResult(invalidInput = true))
+        whenever(ads.getLastAutosensData(any(), any(), any())).thenReturn(row)
+        val data = sut.build()
+        assertThat(data.hasData).isFalse()
+        assertThat(data.asText).isEmpty()
+        assertThat(data.lines).containsExactly(profileIsfLine())
+    }
+
+    @Test
     fun `without an autosens result only the profile ISF is known`() = runBlocking {
         whenever(ads.getLastAutosensData(any(), any(), any())).thenReturn(null)
 
@@ -108,6 +119,8 @@ class SensitivityOverviewImplTest : TestBaseWithProfile() {
         assertThat(data.ratio).isEqualTo(1.2)
         assertThat(data.asText).isEqualTo("120%")
         assertThat(data.lines).containsExactly("Autosens Value: 120%", profileIsfLine(), effectiveIsfLine(1.2)).inOrder()
+        // Plain autosens: no variable ISF, so no note about BG in the dialog
+        assertThat(data.isVariableIsf).isFalse()
     }
 
     /**
@@ -259,9 +272,36 @@ class SensitivityOverviewImplTest : TestBaseWithProfile() {
         val data = sut.build()
 
         assertThat(data.lines).contains(baseText.gs(CoreUiStrings.isf_for_carbs, 80.0))
+        // The dialog then says that the ISF in use also changes with BG
+        assertThat(data.isVariableIsf).isTrue()
     }
 
     /** Foreign device status data: a zero would divide by zero, so it counts as no ratio at all. */
+    @Test
+    fun `disabled autosens never exposes the computed percentage as an active display value`() = runBlocking {
+        autosensRatio(0.8)
+        ratioUsedByLoop(1.0)
+        val disabled = mock<Constraint<Boolean>>()
+        whenever(disabled.value()).thenReturn(false)
+        whenever(constraintsChecker.isAutosensModeEnabled()).thenReturn(disabled)
+        val data = sut.build()
+        assertThat(data.asText).isEmpty()
+        assertThat(data.lines).contains("Autosens Value: 80%")
+        assertThat(data.isEnabled).isFalse()
+    }
+
+    @Test
+    fun `invalid ratios are unavailable instead of reaching a percentage formatter`() = runBlocking {
+        for (invalid in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY, 0.0, -1.0)) {
+            autosensRatio(invalid)
+            ratioUsedByLoop(invalid)
+            val data = sut.build()
+            assertThat(data.hasData).isFalse()
+            assertThat(data.asText).isEmpty()
+            assertThat(data.lines).containsExactly(profileIsfLine())
+        }
+    }
+
     @Test
     fun `a ratio of zero is read as no adjustment`() = runBlocking {
         autosensRatio(1.0)

@@ -47,7 +47,9 @@ class ApexTrace @Inject constructor(
         operationId: Long? = null,
         fields: Map<String, Any?> = emptyMap(),
     ) {
-        if (event !in setOf("frame_received", "ble_write_started")) try {
+        // A V4 observation is local diagnostics. Do not feed its lifecycle to therapy telemetry.
+        val shadow = fields["value"] == "ShadowDays" || event == "shadow_read_deferred"
+        if (!shadow && event !in setOf("frame_received", "ble_write_started")) try {
             val command=synchronized(commandOrigins) {
                 val current=app.aaps.core.interfaces.telemetry.PumpCommandRunContext.current.get()
                 if (operationId!=null && current!=null) commandOrigins[operationId]=current

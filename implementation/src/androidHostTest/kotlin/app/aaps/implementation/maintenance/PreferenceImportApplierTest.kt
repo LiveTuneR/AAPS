@@ -16,6 +16,7 @@ import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.sharedPreferences.KeyValueStore
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.HardLimits
+import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.BooleanComposedKey
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.DoubleKey
@@ -60,7 +61,7 @@ class PreferenceImportApplierTest {
         val activePlugin = mock<ActivePlugin>()
         whenever(activePlugin.getPluginsList()).thenReturn(ArrayList(plugins))
         whenever(preferences.getAllKeys()).thenReturn(
-            BooleanKey.entries + StringKey.entries + IntKey.entries + StringNonKey.entries + BooleanComposedKey.entries + DoubleKey.entries
+            BooleanKey.entries + StringKey.entries + IntKey.entries + StringNonKey.entries + BooleanComposedKey.entries + DoubleKey.entries + UnitDoubleKey.entries
         )
         val config = mock<Config>()
         whenever(config.AAPSCLIENT).thenReturn(client)
@@ -200,6 +201,45 @@ class PreferenceImportApplierTest {
 
     // ---- the checkbox ----
 
+    @Test fun missingLocalPumpKeysAreCountedButNeverRestoredWithoutOptIn() = runTest {
+        val pumpKey = StringKey.GeneralUnits
+        val applier = sut(plugins = listOf(pumpPlugin(listOf(pumpKey))))
+        val file = prefs(pumpKey.key to "mmol")
+        val preview = applier.preview(file, keepPumpSettings = true)
+        assertThat(preview.pumpMissingLocally).isEqualTo(1)
+        assertThat(applier.apply(file, keepPumpSettings = true).pumpMissingLocally).isEqualTo(1)
+        assertThat(store.contains(pumpKey.key)).isFalse()
+    }
+
+    @Test fun rejectBothCrossedMarksButImportUnrelatedValues() = runTest {
+        val low = UnitDoubleKey.OverviewLowMark.key
+        val high = UnitDoubleKey.OverviewHighMark.key
+        store.putDouble(low, 72.0)
+        store.putDouble(high, 180.0)
+        val applier = sut()
+        val file = prefs(low to "150", high to "110", StringKey.GeneralUnits.key to "mmol")
+        val preview = applier.preview(file, true)
+        val result = applier.apply(file, true)
+        assertThat(preview.unreadable).containsExactly(low, high)
+        assertThat(result.unreadable).containsExactly(low, high)
+        assertThat(store.getDouble(low, 0.0)).isEqualTo(72.0)
+        assertThat(store.getDouble(high, 0.0)).isEqualTo(180.0)
+        assertThat(store.getString(StringKey.GeneralUnits.key, "")).isEqualTo("mmol")
+    }
+
+    @Test fun oneImportedMarkMustFitTheOtherAndBothUnitsAreAccepted() = runTest {
+        val low = UnitDoubleKey.OverviewLowMark.key
+        val high = UnitDoubleKey.OverviewHighMark.key
+        store.putDouble(high, 108.0)
+        val applier = sut()
+        for (invalid in listOf("108", "120", "NaN", "Infinity", "107.9", "7.0")) {
+            assertThat(applier.preview(prefs(low to invalid), true).unreadable).containsExactly(low)
+        }
+        for (valid in listOf("25", "35", "72", "4.0")) {
+            assertThat(applier.preview(prefs(low to valid), true).unreadable).isEmpty()
+        }
+    }
+
     @Test fun `keeping pump settings skips pump-owned keys and counts them`() = runTest {
         val pumpKey = StringKey.GeneralUnits          // stand-in: whatever the pump plugin claims
         store.putString(pumpKey.key, "mgdl")
@@ -285,6 +325,32 @@ class PreferenceImportApplierTest {
 
         assertThat(outcome.syncedSkipped).isEqualTo(0)
         assertThat(outcome.changed).isEqualTo(1)
+    }
+
+    /**
+     * A client has one BG source, NSClient BG, forced on by the build. A file the master exported names the
+     * master's source as enabled. Imported on a client, that entry made the master's source the active BG
+     * source of the client.
+     */
+    @Test fun `a client does not take the BG source selection from the file`() = runTest {
+        val bgSelection = BooleanComposedKey.ConfigBuilderEnabled.composeKey("BGSOURCE_XdripSourcePlugin")
+        val otherSelection = BooleanComposedKey.ConfigBuilderEnabled.composeKey("APS_OpenAPSSMBPlugin")
+
+        val outcome = sut(client = true).apply(prefs(bgSelection to "true", otherSelection to "true"), keepPumpSettings = false)
+
+        assertThat(store.raw).doesNotContainKey(bgSelection)
+        assertThat(outcome.notExportable).isEqualTo(1)
+        // Only the BG source: another selection in the file is still taken
+        assertThat(store.getBoolean(otherSelection, false)).isTrue()
+    }
+
+    @Test fun `a master does take the BG source selection from the file`() = runTest {
+        val bgSelection = BooleanComposedKey.ConfigBuilderEnabled.composeKey("BGSOURCE_XdripSourcePlugin")
+
+        val outcome = sut(client = false).apply(prefs(bgSelection to "true"), keepPumpSettings = false)
+
+        assertThat(store.getBoolean(bgSelection, false)).isTrue()
+        assertThat(outcome.notExportable).isEqualTo(0)
     }
 
     // ---- the insulin of a 3.x backup (#5453) ----

@@ -28,6 +28,8 @@ import app.aaps.core.keys.interfaces.StringComposedNonPreferenceKey
 import app.aaps.core.keys.interfaces.StringNonPreferenceKey
 import app.aaps.core.keys.interfaces.SyncDirection
 import app.aaps.core.keys.interfaces.UnitDoublePreferenceKey
+import app.aaps.core.interfaces.profile.OverviewMarks
+import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.implementation.maintenance.migration.FileKeyValueStore
 import app.aaps.implementation.maintenance.migration.InsulinMigration
 import app.aaps.implementation.maintenance.migration.PreferenceMigrations
@@ -141,12 +143,18 @@ class PreferenceImportApplier(
         var unchanged = 0
         var pumpSkipped = 0
         var pumpWouldChange = 0
+        var pumpMissingLocally = 0
         var syncedSkipped = 0
         var notExportable = 0
         val unresolved = mutableListOf<String>()
         val unreadable = mutableListOf<String>()
         val syncedWritten = mutableListOf<NonPreferenceKey>()
 
+        val marks = listOf(UnitDoubleKey.OverviewLowMark, UnitDoubleKey.OverviewHighMark)
+            .filter { it.key in values }.associateWith { values.getValue(it.key).toDoubleOrNull() ?: Double.NaN }
+        val invalidMarks = !config.AAPSCLIENT && marks.isNotEmpty() && OverviewMarks.plan(marks) {
+            runCatching { store.getDouble(it.key, it.defaultValue) }.getOrDefault(Double.NaN)
+        } == null
         for ((name, value) in values) {
             val resolved = resolver.resolve(name)
             if (resolved == null) {
@@ -179,15 +187,31 @@ class PreferenceImportApplier(
                 continue
             }
 
+            // On a client the BG source is not a choice: the build forces NSClient BG on. A file from the
+            // master names the master's source as enabled, and that entry made it the active BG source
+            // of the client. Counted with the device state: which BG source runs here belongs to this
+            // build, not to the file.
+            if (config.AAPSCLIENT && resolved.isSelectionOf(PluginType.BGSOURCE)) {
+                notExportable++
+                continue
+            }
+
             val isPumpConfiguration = resolved.category == KeyCategory.PumpInternal || resolved.isPumpSelection()
             if (keepPumpSettings && isPumpConfiguration) {
                 pumpSkipped++
                 // Counted, not written: the confirm screen says how many settings the checkbox is
                 // protecting, which is the difference between an informed tick and a blind one.
-                if (stage(name, key, value) is Staged.Write) pumpWouldChange++
+                if (stage(name, key, value) is Staged.Write) {
+                    pumpWouldChange++
+                    if (!store.contains(name)) pumpMissingLocally++
+                }
                 continue
             }
 
+            if (invalidMarks && key is UnitDoubleKey && key in marks) {
+                unreadable += name
+                continue
+            }
             when (val staged = stage(name, key, value)) {
                 is Staged.Write     -> {
                     edits += staged.edit
@@ -198,7 +222,7 @@ class PreferenceImportApplier(
                 Staged.Unreadable   -> {
                     // Same rule as the start-up migrations: log it, skip it, never guess. One odd
                     // value must not stop an import.
-                    aapsLogger.warn(LTag.CORE, "Import: cannot read '$value' as ${key::class.simpleName} for '$name', skipped")
+                    aapsLogger.warn(LTag.CORE, "Import: cannot read ${key::class.simpleName} for '$name', skipped")
                     unreadable += name
                 }
             }
@@ -217,6 +241,7 @@ class PreferenceImportApplier(
             unchanged = unchanged,
             pumpSkipped = pumpSkipped,
             pumpWouldChange = pumpWouldChange,
+            pumpMissingLocally = pumpMissingLocally,
             syncedSkipped = syncedSkipped,
             notExportable = notExportable,
             unresolved = unresolved,
@@ -256,10 +281,13 @@ class PreferenceImportApplier(
      * rather than asking the plugin list is deliberate: the file can name a driver this build does
      * not have, and that still has to count as pump selection so the checkbox protects it.
      */
-    private fun ResolvedKey.isPumpSelection(): Boolean =
+    private fun ResolvedKey.isPumpSelection(): Boolean = isSelectionOf(PluginType.PUMP)
+
+    /** A `ConfigBuilder_Enabled_*` entry for a plugin of [type], matched by its prefix as [isPumpSelection] says. */
+    private fun ResolvedKey.isSelectionOf(type: PluginType): Boolean =
         category == KeyCategory.ConfigBuilderEnabled &&
             this is ResolvedKey.Composed &&
-            argument.startsWith(PluginType.PUMP.name + "_")
+            argument.startsWith(type.name + "_")
 
     private sealed interface Staged {
         class Write(val edit: KeyValueStore.Editor.() -> Unit) : Staged
@@ -344,7 +372,7 @@ class PreferenceImportApplier(
      * actually matters: would writing this alter what is stored?
      */
     private fun double(name: String, text: String, default: Double): Staged {
-        val value = text.toDoubleOrNull() ?: return Staged.Unreadable
+        val value = text.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return Staged.Unreadable
         return if (alreadyStored(name) {
                 val stored = store.getDouble(name, default)
                 stored == value || stored.toFloat() == value.toFloat()

@@ -30,9 +30,10 @@ interface CalculationExecutor {
      * replaced run gets nothing.
      *
      * The run is registered before this returns, so starts replace each other in the order they were
-     * called, and a [stop] that follows sees this run.
+     * called, and a [stop] that follows sees this run. [onFinished] runs once when both
+     * halves have actually ended, including cancellation before the first instruction.
      */
-    suspend fun start(job: String, generation: Long, runPost: Boolean)
+    suspend fun start(job: String, generation: Long, runPost: Boolean, onFinished: () -> Unit = {})
 
     /** Starts only the post phase under [job], replacing any run already going under it. Registered like [start]. */
     suspend fun startPostOnly(job: String, generation: Long)
@@ -57,6 +58,9 @@ interface CalculationExecutor {
      * @return true when [job] is idle, false when [timeout] ran out first
      */
     suspend fun awaitIdle(job: String, timeout: Duration): Boolean
+
+    /** Called with new starts blocked. Include cancelled work still unwinding outside the current slots. */
+    suspend fun awaitAllIdle(timeout: Duration): Boolean
 
     /**
      * Keeps the device awake with the same lock a run takes, until the handle is released or [timeout]

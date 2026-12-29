@@ -26,6 +26,7 @@ class CarbsAction(
     private val rh: TextResolver,
     private val smsCommunicator: SmsCommunicator,
     private val sendSMSToAllNumbers: (Sms) -> Unit,
+    private val successStatusSuffix: () -> String,
     private val shortStatusBlocking: () -> String
 ) : SmsAction(pumpCommand = true) {
 
@@ -37,7 +38,7 @@ class CarbsAction(
         )
         when (val result = masterActionExecutor.runSmsBatch(listOf(carbs), waitForDose = true)) {
             is SmsBatchResult.Done    -> {
-                val replyText = rh.gs(SyncStrings.smscommunicator_carbs_set, result.preview.carbs) + "\n" + shortStatusBlocking()
+                val replyText = rh.gs(SyncStrings.smscommunicator_carbs_set, result.preview.carbs) + successStatusSuffix()
                 sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, replyText))
             }
 

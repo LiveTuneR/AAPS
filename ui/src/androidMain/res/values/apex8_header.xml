@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="apex9_input_cgm">CGM used for this calculation</string>
+    <string name="apex9_input_cob">COB calculation point</string>
+    <string name="apex9_input_age_difference">The COB point is %1$d seconds older than the CGM reading.</string>
     <string name="apex8_header_temp">Temp target</string>
     <string name="apex8_header_adjusted">APS target</string>
     <string name="apex8_header_base">(base %1$s)</string>

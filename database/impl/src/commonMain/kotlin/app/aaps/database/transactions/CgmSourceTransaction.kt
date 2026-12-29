@@ -10,13 +10,20 @@ import app.aaps.database.entities.data.GlucoseUnit
 class CgmSourceTransaction(
     private val glucoseValues: List<GlucoseValue>,
     private val calibrations: List<Calibration>,
-    private val sensorInsertionTime: Long?
+    private val sensorInsertionTime: Long?,
+    private val fillGapsOnly: Boolean = false
 ) : Transaction<CgmSourceTransaction.TransactionResult>() {
 
     override suspend fun run(): TransactionResult {
         val result = TransactionResult()
         glucoseValues.forEach { glucoseValue ->
             val current = database.glucoseValueDao.findByTimestampAndSensor(glucoseValue.timestamp, glucoseValue.sourceSensor)
+            // Compare inside the transaction. An incoming full-sync page can be older than a
+            // correction already committed by the local sensor, even for the same NS id.
+            if (fillGapsOnly && current != null && !current.contentEqualsTo(glucoseValue)) {
+                result.historyConflicts++
+                return@forEach
+            }
             // if nsId is not provided in new record, copy from current if exists
             if (glucoseValue.interfaceIDs.nightscoutId == null)
                 current?.let { existing -> glucoseValue.interfaceIDs.nightscoutId = existing.interfaceIDs.nightscoutId }
@@ -77,6 +84,7 @@ class CgmSourceTransaction(
     )
 
     class TransactionResult {
+        var historyConflicts: Int = 0
 
         val inserted = mutableListOf<GlucoseValue>()
         val updated = mutableListOf<GlucoseValue>()

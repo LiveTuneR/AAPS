@@ -44,6 +44,8 @@ data class ProfileUiState(
     val currentProfileIndex: Int = 0,
     val currentProfile: SingleProfileState? = null,
     val isEdited: Boolean = false,
+    val isSaving: Boolean = false,
+    val saveFailed: Boolean = false,
     val isValid: Boolean = true,
     val selectedTab: Int = 0,
     val units: String = GlucoseUnit.MGDL.displayLabel,
@@ -226,6 +228,8 @@ class ProfileEditorViewModel(
      * subsequent edits mutate the clone, and [saveProfile] commits the clone back via the repo.
      */
     fun selectProfile(index: Int) {
+        lastSaved = null
+        _uiState.update { it.copy(saveFailed = false) }
         isNewDraft = false
         editingIndex = index
         editingProfile = profileRepository.profiles.value.getOrNull(index)?.withShownBasal()
@@ -249,6 +253,8 @@ class ProfileEditorViewModel(
      * profile — see [saveProfile]. Called from the navigation graph when the "new profile" route opens.
      */
     fun startNewProfileDraft() {
+        lastSaved = null
+        _uiState.update { it.copy(saveFailed = false) }
         isNewDraft = true
         editingIndex = -1
         editingProfile = profileRepository.newDraft()
@@ -387,56 +393,47 @@ class ProfileEditorViewModel(
     }
 
     fun saveProfile() {
+        if (_uiState.value.isSaving) return
+        val profile = editingProfile ?: return
+        // A field may have just committed on focus loss. Validate the actual snapshot
+        // before starting IO, even if the previous frame still showed a valid profile.
+        loadState()
+        if (!_uiState.value.isValid) return
+        val draft = isNewDraft
+        val index = editingIndex
+        lastSaved = profile
+        _uiState.update { it.copy(isSaving = true, saveFailed = false) }
         viewModelScope.launch {
-            val profile = editingProfile ?: return@launch
-            // Never persist a semantically invalid profile. The top-bar Save button is already
-            // disabled when invalid, but the unsaved-changes dialog's Save is not — guard here so
-            // neither path can write invalid data (and a new draft is only committed once valid).
-            if (!_uiState.value.isValid) {
-                aapsLogger.debug(LTag.PROFILE, "saveProfile ignored: profile is invalid")
-                return@launch
-            }
-            // Remember what we are about to persist so the resulting emit(s) are recognised as ours.
-            lastSaved = profile
-            if (isNewDraft) {
-                // Commit the draft as a new profile. No clone needed - SingleProfile is immutable, so
-                // the editor keeping its own reference cannot reach into the store.
-                profileRepository.add(profile)
-                    .onSuccess {
-                        // Draft is now persisted: leave draft mode and point at its row so further
-                        // saves go through replace().
-                        isNewDraft = false
-                        editingIndex = profileRepository.profiles.value.indexOfLast { it.name == profile.name }.coerceAtLeast(0)
-                        locallyEdited = false
-                        loadState()
-                    }
-                    .onFailure { error ->
-                        aapsLogger.error(LTag.PROFILE, "saveProfile (new draft) failed", error)
-                    }
-            } else {
-                profileRepository.replace(editingIndex, profile)
-                    .onSuccess {
-                        // replace() already emitted on profileRepository.profiles (via snapshot())
-                        // BEFORE returning; on Main.immediate that synchronously ran the subscriber's
-                        // loadState() while locallyEdited was still true, latching isEdited=true.
-                        // Clear it and re-run loadState() here so isEdited reflects the saved state
-                        // and the Save/Reset actions disappear on the FIRST save — mirrors the
-                        // isNewDraft branch above.
-                        locallyEdited = false
-                        loadState()
-                    }
-                    .onFailure { error ->
-                        // Forget the expected echo so the NEXT external event isn't mis-attributed to
-                        // this failed save. Surface the error in the log; the user keeps their unsaved
-                        // edits visible in the editor (locallyEdited stays true).
-                        lastSaved = null
-                        aapsLogger.error(LTag.PROFILE, "saveProfile failed at index $editingIndex", error)
-                    }
+            try {
+                val result = if (draft) profileRepository.add(profile) else profileRepository.replace(index, profile)
+                result.getOrThrow()
+                // A different profile may now be open. Its edits belong to that screen.
+                if (lastSaved !== profile) return@launch
+                if (draft) {
+                    isNewDraft = false
+                    editingIndex = profileRepository.profiles.value.indexOfLast { it.name == profile.name }.coerceAtLeast(0)
+                }
+                // A synchronous repository echo may have seen locallyEdited=true, or the
+                // user may have continued typing while the write was waiting on the mutex.
+                locallyEdited = editingProfile != profile
+                loadState()
+            } catch (cancelled: kotlin.coroutines.cancellation.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (lastSaved === profile) {
+                    lastSaved = null
+                    _uiState.update { it.copy(saveFailed = true) }
+                }
+                aapsLogger.error(LTag.PROFILE, "saveProfile failed at index $index", error)
+            } finally {
+                _uiState.update { it.copy(isSaving = false) }
             }
         }
     }
 
     fun resetProfile() {
+        if (_uiState.value.isSaving) return
+        _uiState.update { it.copy(saveFailed = false) }
         if (isNewDraft) {
             // A draft has nothing persisted to reload — reset it back to a fresh empty profile.
             editingProfile = profileRepository.newDraft()

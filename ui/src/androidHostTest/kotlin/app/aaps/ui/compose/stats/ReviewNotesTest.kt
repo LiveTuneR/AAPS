@@ -22,6 +22,8 @@ class ReviewNotesTest {
         ReviewNotes.update(context, first, MealTag.WITHOUT_FOOD)
         ReviewNotes.update(context, second, MealTag.WITH_FOOD)
         assertThat(ReviewNotes.read(context)).containsExactly(first, MealTag.WITHOUT_FOOD, second, MealTag.WITH_FOOD)
+        ReviewNotes.update(context, first, MealTag.LOW_TREATMENT)
+        assertThat(ReviewNotes.read(context)).containsExactly(first, MealTag.LOW_TREATMENT, second, MealTag.WITH_FOOD)
         val reused = requireNotNull(reviewKey(entry.copy(timestamp = 789123L)))
         assertThat(ReviewNotes.read(context)).doesNotContainKey(reused)
         ReviewNotes.update(context, first, MealTag.UNKNOWN)

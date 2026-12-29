@@ -32,6 +32,78 @@ import java.util.concurrent.CopyOnWriteArrayList
 class ApexCommDirectorTest : TestBase() {
 
     @Test
+    fun `idle watchdog waits for a new connection without scheduling recurring checks`() = runTest {
+        val (director, transport) = fixture()
+        try {
+            val next = async { director.awaitWatchdogWork() }
+            runCurrent()
+            advanceTimeBy(3_600_000L)
+            assertThat(next.isCompleted).isFalse()
+            assertThat(transport.connectGenerations).isEmpty()
+            director.connect()
+            runCurrent()
+            assertThat(next.isCompleted).isTrue()
+            transport.disconnected(1L)
+            runCurrent()
+            assertThat(async { director.awaitWatchdogWork() }.also { runCurrent() }.isCompleted).isTrue()
+            director.disconnect()
+            runCurrent()
+            val idle = async { director.awaitWatchdogWork() }
+            advanceTimeBy(60_000L)
+            assertThat(idle.isCompleted).isFalse()
+            idle.cancel()
+        } finally { director.shutdown() }
+    }
+
+    @Test
+    fun `routine connect requests cannot collapse the scheduled reconnect delay`() = runTest {
+        val (director, transport) = fixture()
+        try {
+            director.connect()
+            runCurrent()
+            transport.disconnected(1L)
+            runCurrent()
+            repeat(20) { director.connect() }
+            runCurrent()
+            advanceTimeBy(999)
+            runCurrent()
+            assertThat(transport.connectGenerations).containsExactly(1L)
+            advanceTimeBy(1)
+            runCurrent()
+            assertThat(transport.connectGenerations).containsExactly(1L, 2L).inOrder()
+            transport.disconnected(2L)
+            runCurrent()
+            repeat(20) { director.connect() }
+            runCurrent()
+            advanceTimeBy(1999)
+            runCurrent()
+            assertThat(transport.connectGenerations).containsExactly(1L, 2L).inOrder()
+            advanceTimeBy(1)
+            runCurrent()
+            assertThat(transport.connectGenerations).containsExactly(1L, 2L, 3L).inOrder()
+            assertThat(transport.sent).isEmpty()
+        } finally { director.shutdown() }
+    }
+
+    @Test
+    fun `explicit stop and restart cancels the previous reconnect timer`() = runTest {
+        val (director, transport) = fixture()
+        try {
+            director.connect()
+            runCurrent()
+            transport.disconnected(1L)
+            runCurrent()
+            director.disconnect()
+            director.connect()
+            runCurrent()
+            advanceTimeBy(2000)
+            runCurrent()
+            assertThat(transport.connectGenerations).containsExactly(1L, 2L).inOrder()
+            assertThat(transport.sent).isEmpty()
+        } finally { director.shutdown() }
+    }
+
+    @Test
     fun `direct bolus without durable operation is blocked below plugin layer`() = runTest {
         val fixture = fixture(autoRespondToWrites = true)
         try {
@@ -97,6 +169,8 @@ class ApexCommDirectorTest : TestBase() {
             runCurrent()
             assertThat(director.diagnosticSnapshot().queuedCommands)
                 .isEqualTo(Configuration.COMM_BUFFERS_CAPACITY + 2)
+            assertThat(director.queueDepth.value).isEqualTo(Configuration.COMM_BUFFERS_CAPACITY + 2)
+            assertThat(director.pendingName.value).isNull()
 
             transport.connected(1L)
             runCurrent()
@@ -128,6 +202,8 @@ class ApexCommDirectorTest : TestBase() {
             advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
             runCurrent()
             assertThat(transport.sent.map { it::class.simpleName }).containsExactly("GetValue")
+            assertThat(director.pendingName.value).isNotNull()
+            assertThat(director.pendingName.value).isEqualTo(director.diagnosticSnapshot().pendingCommand)
 
             val cancel = async { director.execute(CancelBolus(fixture.info)) }
             runCurrent()
@@ -139,6 +215,8 @@ class ApexCommDirectorTest : TestBase() {
                 .containsExactly("GetValue", "CancelBolus")
                 .inOrder()
             assertThat(cancel.await()).isNotNull()
+            assertThat(director.pendingName.value).isNull()
+            assertThat(director.queueDepth.value).isEqualTo(0)
         } finally {
             director.shutdown()
             runCurrent()
@@ -177,6 +255,67 @@ class ApexCommDirectorTest : TestBase() {
     }
 
     @Test
+    fun `a pending refill read yields to regular work and a late slot cannot satisfy the next request`() = runTest {
+        val fixture = fixture()
+        val director = fixture.director
+        val transport = fixture.transport
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val journal = async { director.request(GetValue.Value.RefillHistory) }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            val normal = backgroundScope.async { director.request(GetValue.Value.StatusV1) }
+            runCurrent()
+            assertThat(journal.isCompleted).isTrue()
+            assertThat(journal.await()).isNull()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            transport.refill(1L, 0)
+            advanceTimeBy(Configuration.VALUE_COMPLETION_TIMEOUT + 1)
+            runCurrent()
+            assertThat(transport.sent.map { (it as GetValue).value })
+                .containsExactly(GetValue.Value.RefillHistory, GetValue.Value.StatusV1).inOrder()
+            assertThat(normal.isCompleted).isFalse()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a refill query uses a single read and only the active link supplies its rows`() = runTest {
+        val fixture = fixture()
+        val director = fixture.director
+        val transport = fixture.transport
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val result = async { director.request(GetValue.Value.RefillHistory) }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            assertThat((transport.sent.single() as GetValue).value).isEqualTo(GetValue.Value.RefillHistory)
+            transport.refill(0L, 0)
+            transport.refill(1L, 1)
+            transport.refill(1L, 0)
+            runCurrent()
+            advanceTimeBy(Configuration.VALUE_COMPLETION_TIMEOUT + 1)
+            runCurrent()
+            val rows = result.await()!!.filterIsInstance<app.aaps.pump.apex.refill.RefillFrame>()
+            assertThat(rows.map { it.index }).containsExactly(1, 0).inOrder()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
     fun `read command uses the wider read only gap`() = runTest {
         val fixture = fixture(autoRespondToWrites = true)
         val director = fixture.director
@@ -202,6 +341,33 @@ class ApexCommDirectorTest : TestBase() {
             assertThat(transport.sent.map { it::class.simpleName })
                 .containsExactly("UpdateSystemState", "GetValue")
                 .inOrder()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `screen observes one queue change per transition and no ticks during idle`() = runTest {
+        val director = fixture().director
+        val depths = mutableListOf<Int>()
+        val names = mutableListOf<String?>()
+        backgroundScope.launch { director.queueDepth.collect { depths += it } }
+        backgroundScope.launch { director.pendingName.collect { names += it } }
+        try {
+            runCurrent()
+            advanceTimeBy(60_000L)
+            director.connect()
+            runCurrent()
+            val read = async { director.request(GetValue.Value.StatusV2) }
+            runCurrent()
+            assertThat(depths).containsExactly(0, 1).inOrder()
+            advanceTimeBy(Configuration.REQUEST_ISSUE_TIMEOUT + 1)
+            runCurrent()
+            assertThat(read.await()).isNull()
+            assertThat(depths).containsExactly(0, 1, 0).inOrder()
+            assertThat(names).hasSize(1)
+            assertThat(names.single()).isNull()
         } finally {
             director.shutdown()
             runCurrent()
@@ -245,10 +411,13 @@ class ApexCommDirectorTest : TestBase() {
             advanceTimeBy(Configuration.COMMAND_GAP_MS + 1)
             runCurrent()
             assertThat(transport.sent).hasSize(1)
+            assertThat(director.pendingName.value).isNotNull()
 
             transport.disconnected(1L)
             runCurrent()
             assertThat(result.await()).isNull()
+            assertThat(director.pendingName.value).isNull()
+            assertThat(director.queueDepth.value).isEqualTo(0)
             assertThat(director.linkState.value).isInstanceOf(ApexCommDirector.LinkState.Backoff::class.java)
 
             transport.response(1L)
@@ -311,8 +480,152 @@ class ApexCommDirectorTest : TestBase() {
         }
     }
 
+    @Test
+    fun `shadow cannot be requested through regular history and opt out during the gap prevents the read`() = runTest {
+        val (director, transport) = fixture()
+        try {
+            assertThat(director.shadowDays { true }).isNull()
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            assertThat(director.request(GetValue.Value.ShadowDays)).isNull()
+            var enabled = true
+            val attempt = async { director.shadowDays { enabled } }
+            runCurrent()
+            enabled = false
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            assertThat(attempt.await()).isNull()
+            assertThat(transport.sent).isEmpty()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `shadow accepts only current generation and never dispatches orphan statistics to service`() = runTest {
+        val forwarded = mutableListOf<PumpObjectModel>()
+        val (director, transport) = fixture(onData = { forwarded.add(it) })
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val attempt = async { director.shadowDays { true } }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            transport.day(0L)
+            transport.day(1L)
+            runCurrent()
+            advanceTimeBy(Configuration.VALUE_COMPLETION_TIMEOUT + 1)
+            runCurrent()
+            val frame = attempt.await()!!.single()
+            assertThat(frame).isInstanceOf(app.aaps.pump.apex.shadow.ShadowFrame::class.java)
+            transport.day(1L)
+            runCurrent()
+            assertThat(forwarded).isEmpty()
+            assertThat((transport.sent.single() as GetValue).value).isEqualTo(GetValue.Value.ShadowDays)
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `ordinary status preempts shadow and late counters cannot complete it`() = runTest {
+        val forwarded = mutableListOf<PumpObjectModel>()
+        val (director, transport) = fixture(onData = { forwarded.add(it) })
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val attempt = async { director.shadowDays { true } }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            val normal = backgroundScope.async { director.request(GetValue.Value.StatusV1) }
+            runCurrent()
+            assertThat(attempt.isCompleted).isTrue()
+            assertThat(attempt.await()).isNull()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            transport.day(1L)
+            runCurrent()
+            assertThat(normal.isCompleted).isFalse()
+            assertThat(forwarded).isEmpty()
+            assertThat(transport.sent.map { (it as GetValue).value }).containsExactly(
+                GetValue.Value.ShadowDays, GetValue.Value.StatusV1
+            ).inOrder()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `cancel during shadow gap keeps its own deadline without issuing the observer command`() = runTest {
+        val (director, transport, info) = fixture(autoRespondToWrites = true)
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val shadow = async { director.shadowDays { true } }
+            runCurrent()
+            val cancel = async { director.execute(CancelBolus(info)) }
+            runCurrent()
+            assertThat(shadow.isCompleted).isTrue()
+            assertThat(shadow.await()).isNull()
+            advanceTimeBy(Configuration.COMMAND_GAP_MS + 1)
+            runCurrent()
+            assertThat(transport.sent.single()).isInstanceOf(CancelBolus::class.java)
+            assertThat(cancel.await()).isNotNull()
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `shadow silence does not disconnect retry or preempt a refill`() = runTest {
+        val (director, transport) = fixture()
+        try {
+            director.connect()
+            runCurrent()
+            transport.connected(1L)
+            runCurrent()
+            val attempt = async { director.shadowDays { true } }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 4_100L)
+            runCurrent()
+            assertThat(attempt.await()).isNull()
+            assertThat(director.linkState.value).isInstanceOf(ApexCommDirector.LinkState.Ready::class.java)
+            val journal = async { director.request(GetValue.Value.RefillHistory) }
+            runCurrent()
+            advanceTimeBy(Configuration.READ_ONLY_COMMAND_GAP_MS + 1)
+            runCurrent()
+            assertThat(director.shadowDays { true }).isNull()
+            assertThat(journal.isCompleted).isFalse()
+            transport.refill(1L, 0)
+            transport.refill(1L, 1)
+            runCurrent()
+            advanceTimeBy(Configuration.VALUE_COMPLETION_TIMEOUT + 1)
+            runCurrent()
+            assertThat(journal.await()).hasSize(2)
+            assertThat(transport.sent).hasSize(2)
+        } finally {
+            director.shutdown()
+            runCurrent()
+        }
+    }
+
     private fun kotlinx.coroutines.test.TestScope.fixture(
         autoRespondToWrites: Boolean = false,
+        onData: (PumpObjectModel) -> Unit = {},
         handshake: suspend () -> ApexCommDirector.HandshakeResult = { ApexCommDirector.HandshakeResult.READY }
     ): Fixture {
         val transport = FakeTransport(autoRespondToWrites)
@@ -321,7 +634,7 @@ class ApexCommDirectorTest : TestBase() {
         director.setCallback(object : ApexCommDirector.Callback {
             override suspend fun onHandshake() = handshake()
             override fun onDisconnected(reason: String) = Unit
-            override suspend fun onPumpData(value: PumpObjectModel) = Unit
+            override suspend fun onPumpData(value: PumpObjectModel) = onData(value)
         })
         director.start(StandardTestDispatcher(testScheduler))
         runCurrent()
@@ -362,7 +675,10 @@ class ApexCommDirectorTest : TestBase() {
         }
 
         fun connected(generation: Long) = callback?.onConnect(generation)
+        fun day(generation: Long) = callback?.onPumpCommand(generation, app.aaps.pump.apex.shadow.shadowWire())
         fun disconnected(generation: Long) = callback?.onDisconnect(generation)
+        fun refill(generation: Long, index: Int) = callback?.onPumpCommand(
+            generation, app.aaps.pump.apex.refill.refillWire(index, 2, index))
         fun response(generation: Long) = callback?.onPumpCommand(generation, acceptedResponse())
         fun heartbeat(generation: Long) = callback?.onPumpCommand(
             generation,

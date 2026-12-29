@@ -1,0 +1,8 @@
+<resources>
+    <string name="apex9_sensor_timing">Latest SMB calculation</string>
+    <string name="apex9_sensor_clocks">Reading %1$s · input %2$s · calculated %3$s</string>
+    <string name="apex9_sensor_after">The latest reading is timestamped after the calculation.</string>
+    <string name="apex9_sensor_grid_before">The latest reading is newer than the input. These times do not show transmission delay.</string>
+    <string name="apex9_sensor_grid_after">The grid point is timestamped after the latest reading.</string>
+    <string name="apex9_sensor_same">The reading and input have the same timestamp.</string>
+</resources>

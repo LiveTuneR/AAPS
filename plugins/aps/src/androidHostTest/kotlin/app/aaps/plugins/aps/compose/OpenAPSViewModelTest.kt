@@ -7,13 +7,20 @@ import app.aaps.plugins.aps.events.EventOpenAPSUpdateGui
 import app.aaps.plugins.aps.events.EventResetOpenAPSGui
 import app.aaps.shared.tests.generatedTextResolver
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.Mock
 import org.mockito.MockitoAnnotations
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 internal class OpenAPSViewModelTest {
@@ -28,25 +35,21 @@ internal class OpenAPSViewModelTest {
     @BeforeEach
     fun setUp() {
         MockitoAnnotations.openMocks(this)
+        whenever(apsPlugin.publishedRun).thenReturn(APS.PublishedRun())
         whenever(rxBus.toFlow(EventOpenAPSUpdateGui::class)).thenReturn(updateGuiFlow)
         whenever(rxBus.toFlow(EventResetOpenAPSGui::class)).thenReturn(resetGuiFlow)
     }
 
-    // Dispatchers.Unconfined runs the VM's launched coroutines (init updateState + onRefresh's
-    // apsPlugin.invoke) eagerly and synchronously, so state and interactions settle in-line. The
-    // never-completing toFlow subscriptions just park; a standalone scope has no leaked-coroutine check.
-    // The resolver is the real one, not a mock. init's updateState() takes the no-result path and builds
-    // OpenAPSUiState(statusMessage = rh.gs(...)); a mock answered that with null, which became a
-    // non-null-param NPE inside the Unconfined init coroutine. The standalone scope has no leaked-coroutine
-    // check, so it escaped this test and tripped "UncaughtExceptionsBeforeTest" in whatever runTest ran next
-    // in the same fork. Real text cannot be null, so that whole hazard is gone.
-    private fun viewModel() =
-        OpenAPSViewModel(apsPlugin, rxBus, generatedTextResolver(), dateUtil, CoroutineScope(Dispatchers.Unconfined))
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
+
+    @AfterEach
+    fun stopCollectors() = scope.cancel()
+
+    private fun viewModel(canCalculate: Boolean = true) =
+        OpenAPSViewModel(apsPlugin, rxBus, generatedTextResolver(), dateUtil, scope, canCalculate)
 
     @Test
     fun uiState_showsNotAvailable_whenNoApsResult() {
-        whenever(apsPlugin.lastAPSResult).thenReturn(null)
-
         val sut = viewModel()
 
         assertThat(sut.uiState.value.statusMessage).isEqualTo("Not available")
@@ -54,14 +57,40 @@ internal class OpenAPSViewModelTest {
     }
 
     @Test
-    fun onRefresh_setsRefreshingState() {
-        whenever(apsPlugin.lastAPSResult).thenReturn(null)
+    fun aClientOrDisabledPluginOnlyRefreshesItsDisplay() = runTest {
+        whenever(apsPlugin.isEnabled()).thenReturn(true)
+        val client = viewModel(canCalculate = false)
+        client.onRefresh()
+        assertThat(client.uiState.value.isRefreshing).isFalse()
+        whenever(apsPlugin.isEnabled()).thenReturn(false)
+        val disabled = viewModel()
+        disabled.onRefresh()
+        assertThat(disabled.uiState.value.isRefreshing).isFalse()
+        verify(apsPlugin, never()).invoke("OpenAPS pull-to-refresh", false)
+    }
 
+    @Test
+    fun onlyOneRefreshRunsAndTheSpinnerStopsEvenWithoutAnEvent() = runTest {
+        val finish = CompletableDeferred<Unit>()
+        whenever(apsPlugin.isEnabled()).thenReturn(true)
+        whenever(apsPlugin.invoke("OpenAPS pull-to-refresh", false)) doSuspendableAnswer { finish.await() }
         val sut = viewModel()
         sut.onRefresh()
-
-        // isRefreshing is flipped synchronously; the subsequent apsPlugin.invoke(...) is a
-        // fire-and-forget launch, not asserted here to keep the test deterministic.
+        sut.onRefresh()
         assertThat(sut.uiState.value.isRefreshing).isTrue()
+        finish.complete(Unit)
+        assertThat(sut.uiState.value.isRefreshing).isFalse()
+        verify(apsPlugin).invoke("OpenAPS pull-to-refresh", false)
+    }
+
+    @Test
+    fun aRefreshErrorLeavesNoStaleResultOrSpinner() = runTest {
+        whenever(apsPlugin.isEnabled()).thenReturn(true)
+        whenever(apsPlugin.invoke("OpenAPS pull-to-refresh", false)).thenThrow(IllegalStateException())
+        val sut = viewModel()
+        sut.onRefresh()
+        assertThat(sut.uiState.value.isRefreshing).isFalse()
+        assertThat(sut.uiState.value.statusMessage).isEqualTo("Error")
+        assertThat(sut.uiState.value.sections).isEmpty()
     }
 }

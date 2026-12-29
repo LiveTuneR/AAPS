@@ -1213,6 +1213,27 @@ class SmsCommunicatorPluginTest : TestBaseWithProfile() {
         assertThat(smsCommunicatorPlugin.messages[3].text).isEqualTo("Calibration sent. Receiving must be enabled in xDrip+.")
     }
 
+    @Test fun optionalStatusOnlyChangesSuccessfulReplies() = runTest {
+        whenever(dateUtilMocked.now()).thenReturn(1000000L)
+        whenever(dateUtilMocked.timeString(anyLong())).thenReturn("03:01AM")
+        whenever(preferences.get(BooleanKey.SmsAllowRemoteCommands)).thenReturn(true)
+        whenever(pumpStatusProvider.shortStatus(anyBoolean())).thenReturn("example pump status")
+        whenever(constraintChecker.applyCarbsConstraints(anyOrNull())).thenReturn(ConstraintObject(1, aapsLogger))
+        for (short in listOf(false, true)) {
+            whenever(preferences.get(BooleanKey.SmsShortSuccessReplies)).thenReturn(short)
+            smsCommunicatorPlugin.messages = ArrayList()
+            smsCommunicatorPlugin.processSms(Sms("1234", "CARBS 1"))
+            val confirm = requireNotNull(smsCommunicatorPlugin.messageToConfirm).confirmCode
+            smsCommunicatorPlugin.processSms(Sms("1234", confirm))
+            val result = smsCommunicatorPlugin.messages[3].text
+            assertThat(result).startsWith("Carbs 1 g entered successfully")
+            assertThat(result.contains("example pump status")).isEqualTo(!short)
+            smsCommunicatorPlugin.messages = ArrayList()
+            smsCommunicatorPlugin.processSms(Sms("1234", "PUMP"))
+            assertThat(smsCommunicatorPlugin.messages[1].text).isEqualTo("example pump status")
+        }
+    }
+
     @Test fun processCarbsTest() = runTest {
         whenever(dateUtilMocked.now()).thenReturn(1000000L)
         whenever(dateUtilMocked.timeString(anyLong())).thenReturn("03:01AM")

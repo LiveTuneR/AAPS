@@ -18,12 +18,15 @@ import app.aaps.core.ui.CoreUiStrings
 import app.aaps.plugins.aps.ApsStrings
 import app.aaps.plugins.aps.events.EventOpenAPSUpdateGui
 import app.aaps.plugins.aps.events.EventResetOpenAPSGui
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -53,7 +56,8 @@ class OpenAPSViewModel(
     private val rxBus: RxBus,
     private val rh: TextResolver,
     private val dateUtil: DateUtil,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val canCalculate: Boolean
 ) {
 
     private val _uiState = MutableStateFlow(OpenAPSUiState())
@@ -72,15 +76,28 @@ class OpenAPSViewModel(
         scope.launch { updateState() }
     }
 
+    private var refresh: Job? = null
+
     fun onRefresh() {
-        _uiState.value = _uiState.value.copy(isRefreshing = true)
-        scope.launch {
-            apsPlugin.invoke("OpenAPS pull-to-refresh", false)
+        if (refresh?.isActive == true) return
+        refresh = scope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            try {
+                if (canCalculate && apsPlugin.isEnabled()) apsPlugin.invoke("OpenAPS pull-to-refresh", false)
+                else updateState()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                resetState(rh.gs(CoreUiStrings.error))
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
         }
     }
 
     private suspend fun updateState() {
-        val lastAPSResult = apsPlugin.lastAPSResult
+        val published = apsPlugin.publishedRun
+        val lastAPSResult = published.result
         if (lastAPSResult == null) {
             _uiState.value = OpenAPSUiState(
                 statusMessage = rh.gs(CoreUiStrings.not_available_full)
@@ -209,7 +226,7 @@ class OpenAPSViewModel(
         }
 
         _uiState.value = OpenAPSUiState(
-            lastRun = dateUtil.dateAndTimeString(apsPlugin.lastAPSRun),
+            lastRun = dateUtil.dateAndTimeString(published.time),
             sections = sections,
             isRefreshing = false
         )

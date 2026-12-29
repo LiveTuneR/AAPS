@@ -21,6 +21,10 @@ class SensitivityAAPSPluginTest : SensitivityTestBase() {
 
     private lateinit var sut: SensitivityAAPSPlugin
 
+    @Test fun invalidDivisorsCannotProduceASensitivityReading() = checkInvalidDivisors(sut)
+
+    @Test fun readsTheLockedHistoryPropertyOncePerPass() = checkHistoryAccess(sut)
+
     @BeforeEach fun prepare() {
         sut = SensitivityAAPSPlugin(aapsLogger, rh, preferences, dateUtil, activePlugin, mock())
     }

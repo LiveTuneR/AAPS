@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.Watch
 import app.aaps.core.data.model.RM
 import app.aaps.core.data.model.TT
 import app.aaps.core.data.plugin.PluginType
+import app.aaps.core.interfaces.aps.SmbSwitch
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.db.observeChanges
@@ -66,6 +67,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -91,6 +93,7 @@ class WearPlugin(
     private val persistenceLayer: PersistenceLayer,
     private val scenes: SceneAutomationApi,
     private val eatReminder: EatReminder,
+    private val smbSwitch: SmbSwitch,
     notificationManager: NotificationManager,
 ) : PluginBaseWithPreferences(
     pluginDescription = PluginDescription()
@@ -107,6 +110,7 @@ class WearPlugin(
 
     private val _connectedDevice = MutableStateFlow<String?>(null)
     val connectedDevice: StateFlow<String?> = _connectedDevice.asStateFlow()
+    @Volatile private var knownOffline = false
 
     private val _savedCustomWatchface = MutableStateFlow<CwfData?>(null)
     val savedCustomWatchface: StateFlow<CwfData?> = _savedCustomWatchface.asStateFlow()
@@ -120,8 +124,18 @@ class WearPlugin(
     val watchFacePushStatus: StateFlow<EventData.WatchFacePushStatus?> = _watchFacePushStatus.asStateFlow()
 
     fun updateConnectedDevice(deviceName: String?) {
+        knownOffline = deviceName == null
         _connectedDevice.value = deviceName
         if (deviceName == null) _watchFacePushStatus.value = null
+    }
+
+    // Unknown during startup is not offline. Clients can also broadcast to another local AAPS.
+    internal fun needsSnapshot(): Boolean = !knownOffline ||
+        (config.AAPSCLIENT && preferences.get(BooleanKey.WearBroadcastData))
+
+    private suspend fun routineSnapshot(reason: String) {
+        if (needsSnapshot()) dataHandlerMobile.resendData(reason, routine = true)
+        else app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("wear.skippedOffline")
     }
 
     fun updateSavedCustomWatchface(cwfData: CwfData?) {
@@ -142,7 +156,7 @@ class WearPlugin(
             .drop(1) // Skip initial null emission on collection start
             .collectResilient(newScope, aapsLogger, LTag.WEAR) { state ->
                 if (isEnabled()) {
-                    if (state != null) {
+                    if (state != null && !state.endedEarly) {
                         if (!state.isSMB || preferences.get(BooleanKey.WearNotifyOnSmb)) {
                             rxBus.send(EventMobileToWear(EventData.BolusProgress(percent = state.percent, status = rh.gs(state.wearStatus))))
                             lastSentPercent = state.percent
@@ -171,12 +185,14 @@ class WearPlugin(
             preferences.observe(StringNonKey.WearCwfFileName).drop(1).map {},
             // Which Watch Face Format face the watch installs; the watch swaps its slot on arrival
             preferences.observe(StringKey.WearPushedWatchface).drop(1).map {},
+            // The temp target presets of the watch's picker
+            preferences.observe(StringNonKey.TempTargetPresets).drop(1).map {},
         ).collectResilient(newScope, aapsLogger, LTag.WEAR) {
-            dataHandlerMobile.resendData("PreferenceChange")
+            routineSnapshot("PreferenceChange")
             checkCustomWatchfacePreferences()
         }
         resendRequests(newScope)
-            .collectResilient(newScope, aapsLogger, LTag.WEAR) { reason -> dataHandlerMobile.resendData(reason) }
+            .collectResilient(newScope, aapsLogger, LTag.WEAR) { reason -> routineSnapshot(reason) }
         // Refresh wear scene tile whenever the scene list changes (add / update / delete). The
         // active state goes too: an edited follow-up changes which button the tile offers.
         scenes.scenesFlow
@@ -248,6 +264,9 @@ class WearPlugin(
         // running-mode complication and tile do not wait for the next loop run. A wear-side
         // change already refreshes through handleRunningModeConfirmed.
         forward(persistenceLayer.observeChanges<RM>().drop(1), "RunningModeChange")
+        // The overview watchface draws the SMB mark from the switch in force. Nothing else sends when only the switch
+        // changes, so the mark was wrong until the next BG
+        forward(smbSwitch.observe().map { it.isOn }.distinctUntilChanged().drop(1), "SmbSwitchChange") // drop: the current state on collection start
         return requests.receiveAsFlow().debounce(RESEND_DEBOUNCE)
     }
 
@@ -275,6 +294,7 @@ class WearPlugin(
     }
 
     override suspend fun onStop() {
+        knownOffline = false
         scope?.cancel()
         scope = null
         deferredStart.cancel()

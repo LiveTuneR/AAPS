@@ -31,10 +31,11 @@ class DetermineBasalResultAMAFromJS(injector: MetroMemberInjector) : APSResultOb
             duration = -1
         } else {
             reason = result["reason"].toString()
-            if (result.containsKey("eventualBG")) eventualBG = result["eventualBG"] as Double
-            if (result.containsKey("snoozeBG")) snoozeBG = result["snoozeBG"] as Double
+            // Rhino may use either an Integer or a Double for a JavaScript number.
+            if (result.containsKey("eventualBG")) eventualBG = (result["eventualBG"] as Number).toDouble()
+            if (result.containsKey("snoozeBG")) snoozeBG = (result["snoozeBG"] as Number).toDouble()
             if (result.containsKey("rate")) {
-                rate = result["rate"] as Double
+                rate = (result["rate"] as Number).toDouble()
                 if (rate < 0.0) rate = 0.0
                 isTempBasalRequested = true
             } else {
@@ -42,7 +43,7 @@ class DetermineBasalResultAMAFromJS(injector: MetroMemberInjector) : APSResultOb
                 isTempBasalRequested = false
             }
             if (result.containsKey("duration")) {
-                duration = (result["duration"] as Double).toInt()
+                duration = (result["duration"] as Number).toInt()
                 //changeRequested as above
             } else {
                 duration = -1

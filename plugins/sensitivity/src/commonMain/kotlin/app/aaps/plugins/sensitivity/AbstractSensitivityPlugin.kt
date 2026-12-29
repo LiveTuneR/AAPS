@@ -37,6 +37,19 @@ abstract class AbstractSensitivityPlugin(
         profileSwitches: List<PS>
     ): AutosensResult
 
+    /** Keep the existing order of operations. A non-finite intermediate must not be clamped
+     * to a plausible ratio by fillResult or rounded into an exception. */
+    protected fun checkedRatio(deviation: Double, sens: Double, maxDailyBasal: Double): Double? {
+        if (!deviation.isFinite() || !sens.isFinite() || sens <= 0.0 || !maxDailyBasal.isFinite() || maxDailyBasal <= 0.0) return null
+        val basalOff = deviation * (60.0 / 5.0) / sens
+        return (1 + basalOff / maxDailyBasal).takeIf { it.isFinite() }
+    }
+
+    protected fun rejectInvalidInput(): AutosensResult {
+        aapsLogger.debug(LTag.AUTOSENS, "Autosens unavailable due to invalid sensitivity, basal or deviation")
+        return AutosensResult(invalidInput = true)
+    }
+
     fun fillResult(
         ratio: Double, carbsAbsorbed: Double, pastSensitivity: String,
         ratioLimit: String, sensResult: String, deviationsArraySize: Int

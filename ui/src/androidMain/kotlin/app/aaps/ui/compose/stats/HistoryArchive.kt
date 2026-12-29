@@ -103,6 +103,7 @@ internal object HistoryArchive {
     fun save(context: Context, plan: LumiPlan): Int {
         val stored = read(context)
         val original = stored.size
+        var changed = false
         for (gap in plan.gaps) {
             val left = Bound(gap.before)
             val right = Bound(gap.after)
@@ -110,13 +111,15 @@ internal object HistoryArchive {
                 val candidate = Saved(p, left, right)
                 val existing = stored[p.time / MIN]
                 check(existing == null || existing.point == p)
-                stored[p.time / MIN] = candidate
+                if (candidate != existing) {
+                    stored[p.time / MIN] = candidate
+                    changed = true
+                }
             }
         }
+        if (!changed) return 0
         check(stored.size <= 525_600)
-        val file = file(context)
-        val stream = file.startWrite()
-        try {
+        file(context).replaceReview { stream ->
             val data = DataOutputStream(stream.buffered())
             fun write(b: Bound) {
                 data.writeLong(b.id)
@@ -133,10 +136,6 @@ internal object HistoryArchive {
                 write(it.right)
             }
             data.flush()
-            file.finishWrite(stream)
-        } catch (e: Exception) {
-            file.failWrite(stream)
-            throw e
         }
         check(read(context) == stored)
         serial.value++
@@ -145,6 +144,7 @@ internal object HistoryArchive {
 
     @Synchronized
     fun clear(context: Context) {
+        file(context).clearPendingReview()
         file(context).delete()
         check(!file(context).baseFile.exists())
         serial.value++

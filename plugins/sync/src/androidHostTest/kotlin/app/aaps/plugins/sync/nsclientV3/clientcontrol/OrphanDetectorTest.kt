@@ -6,6 +6,7 @@ import app.aaps.core.interfaces.notifications.NotificationAction
 import app.aaps.core.interfaces.notifications.NotificationId
 import app.aaps.core.interfaces.notifications.NotificationLevel
 import app.aaps.core.interfaces.notifications.NotificationManager
+import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.keys.LongNonKey
 import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.Preferences
@@ -18,6 +19,7 @@ import app.aaps.shared.tests.generatedTextResolver
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -28,6 +30,7 @@ import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -57,7 +60,10 @@ internal class OrphanDetectorTest {
         whenever(preferences.get(LongNonKey.NsClientControlPairedAt)).thenAnswer { pairedAt }
         whenever(preferences.get(any<StringNonKey>())).thenAnswer { (it.arguments[0] as StringNonKey).defaultValue }
         whenever(preferences.observe(StringNonKey.NsClientControlClientId)).thenReturn(clientIdFlow)
-        sut = OrphanDetector(pairingRepository, preferences, notificationManager, rh, config, aapsLogger, CoroutineScope(Dispatchers.Unconfined))
+        // Docs from another master: see MasterMovedTest.
+        val masterDocVerifier = mock<MasterDocVerifier>()
+        whenever(masterDocVerifier.notFromTheMaster).thenReturn(MutableSharedFlow())
+        sut = OrphanDetector(pairingRepository, preferences, notificationManager, rh, config, aapsLogger, masterDocVerifier, { mock() }, mock<DateUtil>(), CoroutineScope(Dispatchers.Unconfined))
     }
 
     private fun configWithRoster(vararg clientIds: String) =
@@ -111,10 +117,16 @@ internal class OrphanDetectorTest {
      * Old master that doesn't publish the roster yet. Block absent on the wire is the
      * compatibility marker — clients must not infer orphan status from its absence.
      */
+    private fun verifyNothingPosted() {
+        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Long>(), any<Long>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verify(notificationManager, never()).post(any<NotificationId>(), any<TextRef>(), any<NotificationLevel>(), any<Int>(), any<Long>(), any<Long>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+    }
+
     @Test
     fun blockAbsentDoesNotFire() = runTest {
         sut.onSettingsDoc(configWithoutRosterField(), docSrvModified = now)
-        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verifyNothingPosted()
         verify(notificationManager, never()).dismiss(any<NotificationId>())
     }
 
@@ -123,7 +135,7 @@ internal class OrphanDetectorTest {
     fun rosterContainsUsDismissesOrphanNotification() = runTest {
         sut.onSettingsDoc(configWithRoster(ourClientId, "another-uuid"), docSrvModified = now)
         verify(notificationManager).dismiss(NotificationId.NSCLIENT_PAIRING_ORPHAN)
-        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verifyNothingPosted()
     }
 
     /** Roster present, our clientId missing, doc well past the post-pairing race window → fire. */
@@ -144,7 +156,7 @@ internal class OrphanDetectorTest {
         // Doc published 4s before we paired — well inside the 60s grace window.
         val docSrvModified = now - 4_000L
         sut.onSettingsDoc(configWithRoster("stranger"), docSrvModified = docSrvModified)
-        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verifyNothingPosted()
     }
 
     /** Doc just outside the grace window — fire (master had time to republish but didn't include us). */
@@ -169,7 +181,7 @@ internal class OrphanDetectorTest {
     fun masterRoleIsNoOp() = runTest {
         whenever(config.AAPSCLIENT).thenReturn(false)
         sut.onSettingsDoc(configWithRoster("stranger"), docSrvModified = now)
-        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verifyNothingPosted()
         verify(notificationManager, never()).dismiss(any<NotificationId>())
     }
 
@@ -178,7 +190,7 @@ internal class OrphanDetectorTest {
     fun unpairedIsNoOp() = runTest {
         whenever(pairingRepository.currentPairing()).thenReturn(null)
         sut.onSettingsDoc(configWithRoster("stranger"), docSrvModified = now)
-        verify(notificationManager, never()).post(any<NotificationId>(), any<String>(), any<NotificationLevel>(), any<Int>(), anyOrNull(), any<List<NotificationAction>>(), anyOrNull())
+        verifyNothingPosted()
         verify(notificationManager, never()).dismiss(any<NotificationId>())
     }
 

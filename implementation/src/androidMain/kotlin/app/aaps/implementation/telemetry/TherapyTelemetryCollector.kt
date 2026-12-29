@@ -1,6 +1,7 @@
 package app.aaps.implementation.telemetry
 
 import app.aaps.core.data.model.*
+import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
@@ -10,6 +11,10 @@ import app.aaps.core.interfaces.pump.PumpDiagnostics
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.collectResilient
 import app.aaps.core.interfaces.rx.events.EventPumpStatusChanged
+import app.aaps.core.interfaces.rx.events.EventLoopUpdateGui
+import app.aaps.core.interfaces.rx.weardata.EventData
+import app.aaps.core.interfaces.rx.weardata.WearActivityEvidence
+import kotlinx.coroutines.flow.merge
 import app.aaps.core.interfaces.telemetry.TherapyEventType
 import app.aaps.core.interfaces.telemetry.TherapyTelemetry
 import app.aaps.core.keys.interfaces.Preferences
@@ -39,6 +44,7 @@ class TherapyTelemetryCollector(
     private val persistence: PersistenceLayer,
     private val profileFunction: ProfileFunction,
     private val activePlugin: ActivePlugin,
+    private val loop: () -> Loop,
     private val preferences: Preferences,
     private val rxBus: RxBus,
     private val logger: AAPSLogger
@@ -49,16 +55,34 @@ class TherapyTelemetryCollector(
 
     fun stop() {
         scope.cancel()
+        WearActivityEvidence.phone.clear()
         telemetry.stop()
     }
 
     fun start() {
         if (!started.compareAndSet(false,true)) return
         telemetry.start()
+        // A separate observer of existing messages. Never replay a packet into the automation inputs.
+        merge(
+            rxBus.toFlow(EventData.ActionHeartRate::class),
+            rxBus.toFlow(EventData.ActionStepsRate::class)
+        ).collectResilient(scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED) { event ->
+            val sample = WearActivityEvidence.phone.accept(event, System.currentTimeMillis()) ?: return@collectResilient
+            val pulse = event is EventData.ActionHeartRate
+            telemetry.record(TherapyEventType.ACTIVITY, JSONObject()
+                .put("source", "WEAR_DIRECT")
+                .put("activityState", if (pulse) "HEART_SAMPLE" else "STEP_OBSERVED")
+                .put("usedForDosing", false)
+                .put("eventTimestamp", sample.measuredAt)
+                .put("sentAt", sample.sentAt)
+                .put("receivedAt", sample.receivedAt)
+                .put(if (pulse) "averageBpm" else "stepsPrevious5m", sample.value))
+        }
         scope.launch {
             try { settings("PROCESS_START"); pumpState() }
             catch (error: Exception) { logger.error(LTag.CORE,"Telemetry startup snapshot failed type=${error.javaClass.simpleName}") }
         }
+        val observed = ObservedLoopResult(telemetry)
         rxBus.toFlow(EventAPSCalculationFinished::class).collectResilient(
             scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED
         ) {
@@ -66,8 +90,17 @@ class TherapyTelemetryCollector(
             val key = "observed:" + java.util.UUID.randomUUID().toString()
             val inputs = ApsTelemetryFields.inputs(result)
             val decision = ApsTelemetryFields.decision(result)
+            // Only enrich the observer's private copy, never the active APS result.
+            PostMealShadow.estimate(inputs, decision)?.let { decision.put("postMealShadow", it) }
             telemetry.record(TherapyEventType.APS_INPUT, inputs, correlationId = key)
             telemetry.record(TherapyEventType.APS_DECISION, decision, correlationId = key)
+            observed.calculation(result, key)
+            observed.observe(loop().lastRun)
+        }
+        rxBus.toFlow(EventLoopUpdateGui::class).collectResilient(
+            scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED
+        ) {
+            observed.observe(loop().lastRun)
         }
         app.aaps.core.keys.TherapyPreferenceFlows.observe(preferences).forEach { (name,flow) ->
             var previous=flow.value

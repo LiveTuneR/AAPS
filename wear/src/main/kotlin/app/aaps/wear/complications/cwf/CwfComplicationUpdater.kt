@@ -28,12 +28,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
+import app.aaps.wear.data.sameFaceContent
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Asks the system to refresh the Custom watch face image complications when the picture has actually
@@ -130,17 +130,6 @@ class CwfComplicationUpdater(
         private const val DATA_COALESCE_MS = 5_000L
 
         /**
-         * How often the debounce above is checked.
-         *
-         * [COALESCE_MS] is a **trailing** debounce - the refresh waits for that much quiet - not a
-         * tumbling window. A fixed window only rate-limits: three arrivals a second apart were
-         * measured producing three full refreshes, each redrawing both halves, because each landed
-         * in a window of its own. Polling has to be well below the debounce so waiting for quiet
-         * does not add a visible delay of its own.
-         */
-        private const val COALESCE_POLL_MS = 200L
-
-        /**
          * How recently the face must have been asked for before a clock tick skips itself.
          *
          * A data change redraws the face, and the clock loop does not know it happened - so when the
@@ -167,7 +156,7 @@ class CwfComplicationUpdater(
         private const val PRIME_TIMEOUT_MS = 1_200L
         private const val PRIME_POLL_MS = 50L
 
-        /** How long the producer waits when the queue is already full, or the watch is dozing. */
+        /** How long the producer waits when the queue is already full. */
         private const val PRODUCER_IDLE_MS = 1_000L
 
         /**
@@ -184,19 +173,16 @@ class CwfComplicationUpdater(
          * seconds on top, honoured every 1.5 to 6 minutes. Ten minutes is comfortably past all of
          * that. Once the face is gone the runtime never asks again, so rendering stops within this
          * long - and the moment it is selected again, its first request starts everything at once,
-         * see [CwfFaceComplication.onDemandResumed].
+         * see [CwfFaceComplication.demand].
          */
         private const val DEMAND_TIMEOUT_MS = 10 * 60_000L
-
-        /** How often an idle loop looks whether somebody asked, cheap enough to not matter. */
-        private const val IDLE_POLL_MS = 5_000L
 
         /**
          * Whether a request at [lastRequestMs] still counts as demand at [now]. Pure, so the rule
          * can be checked without a watch; 0 means nobody has asked yet.
          */
         internal fun demandActive(lastRequestMs: Long, now: Long, timeoutMs: Long = DEMAND_TIMEOUT_MS): Boolean =
-            lastRequestMs > 0 && now - lastRequestMs < timeoutMs
+            lastRequestMs > 0 && now - lastRequestMs in 0L until timeoutMs
 
         /**
          * How many ticks in a row may find the queue empty before the rate drops.
@@ -326,14 +312,7 @@ class CwfComplicationUpdater(
         requestFace()
     }
 
-    /** A refresh waiting to be issued: why it was asked for, and how much quiet it wants first. */
-    private data class Pending(val reason: String, val quietMs: Long)
-
-    /** Set by any trigger; the coalescing loop turns a burst of them into one refresh. */
-    private val pending = AtomicReference<Pending?>(null)
-
-    /** When the most recent trigger arrived, so the loop can wait for a quiet gap after it. */
-    private val lastTrigger = AtomicLong(0)
+    private val delayedRefresh = FaceRefreshDelay(scope, ::refreshAll)
 
     /**
      * Refreshes as soon as the watch enters or leaves ambient.
@@ -389,9 +368,7 @@ class CwfComplicationUpdater(
                 // a minute in ambient - so it cannot notice the mode changed. Restart it so the new
                 // rate takes effect now instead of whenever the old sleep happens to end.
                 startClockLoop()
-                // The producer sleeps a second at a time while dozing, so on waking it could be a
-                // second before it starts refilling - a second taken straight out of the glance, and
-                // out of the priming wait above. Put it back to work immediately.
+                // The dozing producer waits for a new request. Resume now on a wrist raise.
                 startProducer()
             }
         }
@@ -405,10 +382,7 @@ class CwfComplicationUpdater(
      * data gap.
      */
     private fun requestRefresh(reason: String, quietMs: Long) {
-        pending.getAndUpdate { current ->
-            if (current == null || quietMs < current.quietMs) Pending(reason, quietMs) else current
-        }
-        lastTrigger.set(System.currentTimeMillis())
+        delayedRefresh.request(reason, quietMs)
     }
 
     /** Consecutive clock ticks that found no prepared frame. Reset as soon as one is ready. */
@@ -435,6 +409,8 @@ class CwfComplicationUpdater(
     private var clockJob: Job? = null
     private var producerJob: Job? = null
 
+    private fun hasDemand(): Boolean = CwfFaceComplication.demand.active
+
     /**
      * Keeps a few seconds of finished frames ready, so a request costs nothing to answer.
      *
@@ -447,28 +423,21 @@ class CwfComplicationUpdater(
      * takes to answer one request, so nothing inside one can prepare anything for later. The process
      * stays alive because `DataLayerListenerServiceWear` is a foreground service.
      */
-    /** Whether a face has asked for the picture recently enough to be worth rendering for. */
-    private fun hasDemand(): Boolean = demandActive(CwfFaceComplication.lastRequestMs, System.currentTimeMillis())
-
-    /**
-     * Whether the idle state has been logged since demand last ended. Kept outside the clock loop
-     * because the loop is restarted by every refresh, and a fresh loop would otherwise either log
-     * idle again or, as measured, not at all.
-     */
-    @Volatile private var idleAnnounced = false
-
-    private fun startProducer() {
+    @Synchronized private fun startProducer() {
         producerJob?.cancel()
+        if (!hasDemand()) return
         producerJob = scope.launch {
-            while (true) {
-                // Nothing at all without demand - not even the minute frame that prepareAhead keeps
-                // ready, and no watch face is ever inflated for a picture nobody has asked for
-                val demand = hasDemand()
-                val wanted = demand && !CwfFaceComplication.isAmbient(context) && CwfFaceComplication.showsSeconds()
-                val built = wanted && CwfFaceComplication.prepareAhead(context, aapsLogger)
-                // Nothing to build: wait out the second rather than spin. The queue empties as frames
-                // are served, so there is work again within a second or so. Idle, look less often.
-                if (!built) delay(if (demand) PRODUCER_IDLE_MS else IDLE_POLL_MS)
+            val demand = CwfFaceComplication.demand
+            while (isActive && hasDemand()) {
+                val stamp = demand.lastRequestMs
+                if (CwfFaceComplication.isAmbient(context)) {
+                    // In ambient mode there is no seconds queue. A display change also
+                    // restarts this job immediately, without waiting for the next picture.
+                    demand.awaitActive(after = stamp)
+                } else if (!CwfFaceComplication.showsSeconds() || !CwfFaceComplication.prepareAhead(context, aapsLogger)) {
+                    // A first or changed layout may enable seconds only after it has drawn.
+                    delay(PRODUCER_IDLE_MS)
+                }
             }
         }
     }
@@ -483,54 +452,45 @@ class CwfComplicationUpdater(
      * Restarted rather than signalled when the mode changes, because the loop is inside a delay of up
      * to a minute and would otherwise keep the old rate until that sleep ended.
      */
-    private fun startClockLoop() {
+    @Synchronized private fun startClockLoop() {
         clockJob?.cancel()
-        clockJob = scope.launch {
-            // A restart happens exactly when the display is least trustworthy: at a mode change, and
-            // for a moment after a wrist raise it still reports doze. Choosing the interval then means
-            // committing to the one minute ambient rate and sleeping through the whole glance - the
-            // second hand frozen for as long as that sleep lasts. One short pause first, so the mode
-            // is read once the display has settled.
-            delay(SETTLE_MS)
-            // Then wait, briefly, for the producer to have a frame ready.
-            //
-            // A wrist raise gives about five or six seconds of visible watch face. Showing a picture
-            // at once and catching up afterwards spends three or four of those on an irregular second
-            // hand, which is most of the glance. Waiting about a second and then ticking properly
-            // spends one - and the wearer chose that trade: a second longer before the hand appears,
-            // in exchange for it being right from the first frame.
-            //
-            // Bounded, because the wait must never become the fault it is fixing: if the producer
-            // cannot manage a frame in that time, the tick goes ahead and draws its own.
-            if (hasDemand() && !CwfFaceComplication.isAmbient(context) && CwfFaceComplication.showsSeconds()) {
-                val deadline = System.currentTimeMillis() + PRIME_TIMEOUT_MS
-                while (CwfFaceComplication.preparedFrames() == 0 && System.currentTimeMillis() < deadline)
-                    delay(PRIME_POLL_MS)
+        if (hasDemand()) clockJob = scope.launch { tickWhileRequested() }
+    }
+
+    private suspend fun tickWhileRequested() {
+        // A restart happens exactly when the display is least trustworthy: at a mode change, and
+        // for a moment after a wrist raise it still reports doze. Choosing the interval then means
+        // committing to the one minute ambient rate and sleeping through the whole glance - the
+        // second hand frozen for as long as that sleep lasts. One short pause first, so the mode
+        // is read once the display has settled.
+        delay(SETTLE_MS)
+        // Then wait, briefly, for the producer to have a frame ready.
+        //
+        // A wrist raise gives about five or six seconds of visible watch face. Showing a picture
+        // at once and catching up afterwards spends three or four of those on an irregular second
+        // hand, which is most of the glance. Waiting about a second and then ticking properly
+        // spends one - and the wearer chose that trade: a second longer before the hand appears,
+        // in exchange for it being right from the first frame.
+        //
+        // Bounded, because the wait must never become the fault it is fixing: if the producer
+        // cannot manage a frame in that time, the tick goes ahead and draws its own.
+        if (hasDemand() && !CwfFaceComplication.isAmbient(context) && CwfFaceComplication.showsSeconds()) {
+            val deadline = System.currentTimeMillis() + PRIME_TIMEOUT_MS
+            while (CwfFaceComplication.preparedFrames() == 0 && System.currentTimeMillis() < deadline)
+                delay(PRIME_POLL_MS)
+        }
+        var announced = 0L
+        while (hasDemand()) {
+            val interval =
+                if (!CwfFaceComplication.isAmbient(context) && CwfFaceComplication.showsSeconds()) secondsInterval()
+                else MINUTE_INTERVAL_MS
+            if (interval != announced) {
+                announced = interval
+                aapsLogger.debug(LTag.WEAR, "CwfComplicationUpdater: clock interval ${interval} ms (last frame ${CwfFaceComplication.lastFrameMs} ms)")
             }
-            var announced = 0L
-            while (true) {
-                // Nobody asked: no requests either, they would only reach a face that is not there.
-                // The first request of a returning face restarts this loop, so the wait here is
-                // never what the wearer sees.
-                if (!hasDemand()) {
-                    announced = 0L
-                    if (!idleAnnounced) {
-                        idleAnnounced = true
-                        aapsLogger.debug(LTag.WEAR, "CwfComplicationUpdater: idle, no face has asked for the picture")
-                    }
-                    delay(IDLE_POLL_MS)
-                    continue
-                }
-                val interval =
-                    if (!CwfFaceComplication.isAmbient(context) && CwfFaceComplication.showsSeconds()) secondsInterval()
-                    else MINUTE_INTERVAL_MS
-                if (interval != announced) {
-                    announced = interval
-                    aapsLogger.debug(LTag.WEAR, "CwfComplicationUpdater: clock interval ${interval} ms (last frame ${CwfFaceComplication.lastFrameMs} ms)")
-                }
-                delay(interval - System.currentTimeMillis() % interval)
-                refreshClock()
-            }
+            delay(interval - System.currentTimeMillis() % interval)
+            // A late tick after a slot was explicitly removed must not restart that face.
+            if (CwfFaceComplication.lastRequestMs != 0L) refreshClock()
         }
     }
 
@@ -552,12 +512,9 @@ class CwfComplicationUpdater(
     }
 
     fun start() {
-        // A face that comes back after a quiet spell must not wait for the idle polls: its first
-        // request restarts both loops, so the second hand runs from the first tick. Restarting is
-        // what the loops already do on a mode change, so nothing else is needed.
-        CwfFaceComplication.onDemandResumed = {
-            aapsLogger.debug(LTag.WEAR, "CwfComplicationUpdater: a face asked for the picture, resuming")
-            idleAnnounced = false
+        // A reactivation during an old minute-long wait must take effect immediately.
+        // Register before checking so a request made before start() is also covered.
+        CwfFaceComplication.demand.onResume = {
             startProducer()
             startClockLoop()
         }
@@ -592,26 +549,14 @@ class CwfComplicationUpdater(
                 requestRefresh("preference changed", COALESCE_MS)
             }
 
-        // New data from the phone, or a newly sent watch face. drop(1) skips the value the flow
-        // replays on subscription, which is not a change and would refresh for nothing at startup.
-        // drop(1) skips the value the flow replays on subscription, which is not a change and would
-        // refresh for nothing at startup. The timestamp is dropped from the comparison because every
+        // Skip the initial replay. The timestamp is dropped from the comparison because every
         // write stamps it with the current time, so two otherwise identical writes never compare
         // equal - it is only removed from the *comparison*, the render reloads the real data itself.
         scope.launch {
             complicationDataRepository.complicationData
-                .map { it.copy(lastUpdateTimestamp = 0L) }
-                .distinctUntilChanged()
+                .distinctUntilChanged { a, b -> a.sameFaceContent(b) }
                 .drop(1)
                 .collect { requestRefresh("data changed", DATA_COALESCE_MS) }
-        }
-        scope.launch {
-            while (true) {
-                delay(COALESCE_POLL_MS)
-                val waiting = pending.get() ?: continue
-                if (System.currentTimeMillis() - lastTrigger.get() >= waiting.quietMs)
-                    pending.getAndSet(null)?.let { refreshAll(it.reason) }
-            }
         }
 
         context.getSystemService(DisplayManager::class.java)

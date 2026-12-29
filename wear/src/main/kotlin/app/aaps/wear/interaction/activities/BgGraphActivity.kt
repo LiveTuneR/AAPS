@@ -31,6 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -75,13 +79,16 @@ class BgGraphActivity : AppCompatActivity() {
 private fun BgGraphScreen(repository: ComplicationDataRepository, displayFormat: DisplayFormat) {
     val data by repository.complicationData.collectAsState(initial = ComplicationData())
     var windowIdx by remember { mutableIntStateOf(0) }
-    val context = LocalContext.current
+    val resources = LocalResources.current
     // The graph's clock, a minute at a time, so the minutes left of the eat reminder stay right between data updates
     var clock by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(60_000L)
-            clock = System.currentTimeMillis()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                clock = System.currentTimeMillis()
+                delay(60_000L)
+            }
         }
     }
     val historyHours = historyHoursCycle[windowIdx]
@@ -197,7 +204,7 @@ private fun BgGraphScreen(repository: ComplicationDataRepository, displayFormat:
                     .weight(1f)
                     .clickable { windowIdx = (windowIdx + 1) % historyHoursCycle.size }
             ) {
-                renderBgGraph(data, historyHours, now = clock, minutesText = { context.getString(R.string.action_minutes_format, it) })
+                renderBgGraph(data, historyHours, now = clock, minutesText = { resources.getString(R.string.action_minutes_format, it) })
             }
         }
     }

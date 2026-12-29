@@ -70,7 +70,7 @@ data class AutotuneUiState(
     val resultText: String = "",
     val isRunning: Boolean = false,
     val lastRunSuccess: Boolean = false,
-    val showRun: Boolean = false,
+    val canRun: Boolean = false,
     val showCheckInput: Boolean = false,
     val showCopyLocal: Boolean = false,
     val showUpdateProfile: Boolean = false,
@@ -98,7 +98,7 @@ data class AutotuneUiState(
             resultText == other.resultText &&
             isRunning == other.isRunning &&
             lastRunSuccess == other.lastRunSuccess &&
-            showRun == other.showRun &&
+            canRun == other.canRun &&
             showCheckInput == other.showCheckInput &&
             showCopyLocal == other.showCopyLocal &&
             showUpdateProfile == other.showUpdateProfile &&
@@ -124,7 +124,7 @@ data class AutotuneUiState(
         result = 31 * result + resultText.hashCode()
         result = 31 * result + isRunning.hashCode()
         result = 31 * result + lastRunSuccess.hashCode()
-        result = 31 * result + showRun.hashCode()
+        result = 31 * result + canRun.hashCode()
         result = 31 * result + showCheckInput.hashCode()
         result = 31 * result + showCopyLocal.hashCode()
         result = 31 * result + showUpdateProfile.hashCode()
@@ -174,7 +174,6 @@ class AutotuneViewModel(
     private val days get() = autotunePlugin.days
 
     private var profileName = ""
-    private var profile: ATProfile? = null
 
     init {
         preferences.put(BooleanKey.AutotuneTuneInsulinCurve, false)
@@ -200,11 +199,9 @@ class AutotuneViewModel(
         val selectedName = if (index == 0) "" else state.profileList.getOrElse(index) { "" }
         profileName = selectedName
         autotunePlugin.selectedProfile = selectedName
-        scope.launch {
-            resolveProfile()
-            resetParam(true)
-            refreshState()
-        }
+        // A different input invalidates the displayed result, not the user's date range.
+        resetParam(false)
+        scope.launch { refreshState() }
     }
 
     fun onDaysChanged(newDays: Double) {
@@ -318,6 +315,11 @@ class AutotuneViewModel(
                 uel.log(action = Action.STORE_PROFILE, source = Sources.Autotune, value = ValueWithUnit.SimpleString(tunedP.profileName))
                 val now = dateUtil.now()
                 scope.launch {
+                    // A running scene owns the profile until it ends: the tuned profile is stored, not switched to
+                    autotunePlugin.sceneRefusal()?.let { reason ->
+                        rxBus.send(EventShowDialog.Ok(title = rh.gs(CoreUiStrings.autotune), message = reason))
+                        return@launch
+                    }
                     // Autotune tunes basal/IC/ISF, never the insulin, so the switch keeps whatever is in force.
                     // With nothing in force there is nothing to keep — tell the user instead of substituting.
                     val iCfg = profileFunction.getRunningOrRequestedICfg() ?: run {
@@ -406,18 +408,6 @@ class AutotuneViewModel(
 
     // --- Internal ---
 
-    private suspend fun resolveProfile() {
-        val profileStore = profileRepository.profile.value ?: profileStoreProvider().with(JsonObject(emptyMap()))
-        profileFunction.getProfile()?.let { currentProfile ->
-            profile = atProfileProvider().with(
-                profileStore.getSpecificProfile(profileName)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile,
-                // The running profile owns the authoritative, non-null iCfg. Nothing here is reachable
-                // without it — the previous fallback was computed outside this let and then discarded.
-                currentProfile.iCfg
-            )
-        }
-    }
-
     private fun checkNewDay() {
         val runToday = autotunePlugin.lastRun > MidnightTime.before(dateUtil.now() - autotunePlugin.autotuneStartHour * 3600 * 1000L, SystemTimeZone.current()) + autotunePlugin.autotuneStartHour * 3600 * 1000L
         if (!runToday || autotunePlugin.result.isEmpty())
@@ -435,16 +425,10 @@ class AutotuneViewModel(
         autotunePlugin.updateButtonVisibility = AutotunePlugin.UPDATE_BUTTON_HIDDEN
     }
 
-    private suspend fun addWarnings(): String {
-        val currentProfile = profileFunction.getProfile() ?: return rh.gs(CoreUiStrings.profileswitch_ismissing)
-        val profileStore = profileRepository.profile.value ?: profileStoreProvider().with(JsonObject(emptyMap()))
-        val iCfg = currentProfile.iCfg
-        val atProfile = atProfileProvider().with(
-            profileStore.getSpecificProfile(profileName)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile,
-            iCfg
-        )
-        profile = atProfile
+    private fun addWarnings(atProfile: ATProfile?, calcDays: Int): String {
+        if (atProfile == null) return rh.gs(CoreUiStrings.profileswitch_ismissing)
         if (!atProfile.isValid) return rh.gs(ApsStrings.autotune_profile_invalid)
+        if (calcDays == 0) return rh.gs(ApsStrings.autotune_error_more_days)
         val warnings = mutableListOf<String>()
         if (atProfile.icSize > 1)
             warnings += rh.gs(ApsStrings.autotune_ic_warning, atProfile.icSize, atProfile.ic)
@@ -508,13 +492,17 @@ class AutotuneViewModel(
         else 0
 
         profileName = if (selectedIndex == 0) "" else profileNames.getOrElse(selectedIndex) { "" }
-        resolveProfile()
+        // One snapshot for the warning and Run, even if the active profile disappears.
+        val profile = profileFunction.getProfile()?.let { current ->
+            val selected = profileStore.getSpecificProfile(profileName)?.let { ProfileSealed.Pure(value = it, activePlugin = null) }
+            atProfileProvider().with(selected ?: current, current.iCfg)
+        }
 
         val daysBack = autotunePlugin.lastNbDays.toDoubleOrNull() ?: preferences.get(IntKey.AutotuneDefaultTuneDays).toDouble()
         val calcDays = autotunePlugin.calcDays(daysBack.toInt())
         val warning = if (autotunePlugin.calculationRunning) rh.gs(ApsStrings.autotune_warning_during_run)
         else if (autotunePlugin.lastRunSuccess) rh.gs(ApsStrings.autotune_warning_after_run)
-        else addWarnings()
+        else addWarnings(profile, calcDays)
 
         val (paramRows, basalRows) = if (autotunePlugin.result.isNotBlank()) buildResultRows() else Pair(emptyList(), emptyList())
 
@@ -530,7 +518,7 @@ class AutotuneViewModel(
             resultText = autotunePlugin.result,
             isRunning = autotunePlugin.calculationRunning,
             lastRunSuccess = autotunePlugin.lastRunSuccess,
-            showRun = !autotunePlugin.calculationRunning && !autotunePlugin.lastRunSuccess && profile?.isValid == true && calcDays > 0,
+            canRun = !autotunePlugin.calculationRunning && !autotunePlugin.lastRunSuccess && profile?.isValid == true && calcDays > 0,
             showCheckInput = !autotunePlugin.calculationRunning && !autotunePlugin.lastRunSuccess,
             showCopyLocal = autotunePlugin.lastRunSuccess,
             showUpdateProfile = autotunePlugin.lastRunSuccess && autotunePlugin.updateButtonVisibility == AutotunePlugin.UPDATE_BUTTON_SHOWN,

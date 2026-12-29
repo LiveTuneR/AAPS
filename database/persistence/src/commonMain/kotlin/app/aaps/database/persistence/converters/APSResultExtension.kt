@@ -23,6 +23,18 @@ private val rtJson = Json {
     ignoreUnknownKeys = true
 }
 
+// An older app may see extra fields written by a later version. Keep numeric parsing strict.
+private val historyJson = Json { ignoreUnknownKeys = true }
+
+internal fun app.aaps.database.entities.APSResult.fromDbOrNull(apsResultProvider: () -> APSResult): APSResult? {
+    if (algorithm == app.aaps.database.entities.APSResult.Algorithm.UNKNOWN) return null
+    return try {
+        fromDb(apsResultProvider)
+    } catch (_: SerializationException) {
+        null
+    }
+}
+
 fun app.aaps.database.entities.APSResult.fromDb(apsResultProvider: () -> APSResult): APSResult =
     when (algorithm) {
         app.aaps.database.entities.APSResult.Algorithm.AMA,
@@ -30,22 +42,22 @@ fun app.aaps.database.entities.APSResult.fromDb(apsResultProvider: () -> APSResu
             apsResultProvider().with(rtJson.decodeFromString(this.resultJson)).also { result ->
                 result.date = this.timestamp
                 result.glucoseStatus = this.glucoseStatusJson?.toGlucoseStatus(GlucoseStatusSMB.serializer())
-                result.currentTemp = this.currentTempJson?.let { Json.decodeFromString(it) }
-                result.iobData = this.iobDataJson?.let { Json.decodeFromString(it) }
-                result.oapsProfile = this.profileJson?.let { Json.decodeFromString(it) }
-                result.mealData = this.mealDataJson?.let { Json.decodeFromString(it) }
-                result.autosensResult = this.autosensDataJson?.let { Json.decodeFromString(it) }
+                result.currentTemp = this.currentTempJson?.let { historyJson.decodeFromString(it) }
+                result.iobData = this.iobDataJson?.let { historyJson.decodeFromString(it) }
+                result.oapsProfile = this.profileJson?.let { historyJson.decodeFromString(it) }
+                result.mealData = this.mealDataJson?.let { historyJson.decodeFromString(it) }
+                result.autosensResult = this.autosensDataJson?.let { historyJson.decodeFromString(it) }
             }
 
         app.aaps.database.entities.APSResult.Algorithm.AUTO_ISF ->
             apsResultProvider().with(rtJson.decodeFromString(this.resultJson)).also { result ->
                 result.date = this.timestamp
                 result.glucoseStatus = this.glucoseStatusJson?.toGlucoseStatus(GlucoseStatusAutoIsf.serializer())
-                result.currentTemp = this.currentTempJson?.let { Json.decodeFromString(it) }
-                result.iobData = this.iobDataJson?.let { Json.decodeFromString(it) }
-                result.oapsProfileAutoIsf = this.profileJson?.let { Json.decodeFromString(it) }
-                result.mealData = this.mealDataJson?.let { Json.decodeFromString(it) }
-                result.autosensResult = this.autosensDataJson?.let { Json.decodeFromString(it) }
+                result.currentTemp = this.currentTempJson?.let { historyJson.decodeFromString(it) }
+                result.iobData = this.iobDataJson?.let { historyJson.decodeFromString(it) }
+                result.oapsProfileAutoIsf = this.profileJson?.let { historyJson.decodeFromString(it) }
+                result.mealData = this.mealDataJson?.let { historyJson.decodeFromString(it) }
+                result.autosensResult = this.autosensDataJson?.let { historyJson.decodeFromString(it) }
             }
 
         else                                                    -> error("Unsupported")

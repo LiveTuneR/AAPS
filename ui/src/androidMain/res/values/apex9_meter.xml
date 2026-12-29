@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_meter_open">Check BLE meter record</string>
+    <string name="apex9_meter_title">Last meter record</string>
+    <string name="apex9_meter_intro">Select your glucose meter from paired devices. A single record will be requested using Bluetooth Glucose Service.</string>
+    <string name="apex9_meter_notice">View only. Check the value, units and time on the meter. Fields and log remain unchanged.</string>
+    <string name="apex9_meter_none">No paired BLE devices. Check Bluetooth and pairing in phone settings.</string>
+    <string name="apex9_meter_access">Nearby device permission required. You can still enter the value manually.</string>
+    <string name="apex9_meter_loading">Reading record…</string>
+    <string name="apex9_meter_record">Meter clock · %1$s · No. %2$d</string>
+    <string name="apex9_meter_empty">The meter reported no records.</string>
+    <string name="apex9_meter_unsupported">This meter does not support the standard last-record request.</string>
+    <string name="apex9_meter_failed">Could not confirm a record. Check the connection and the reading on the meter.</string>
+    <string name="apex9_meter_invalid">Check the meter. Data is incomplete, inconsistent or flagged by the device.</string>
+    <string name="apex9_meter_timeout">Request timed out. Connection closed.</string>
+    <string name="apex9_meter_stop">Stop reading</string>
+    <string name="apex9_meter_close">Close</string>
+    <string name="apex9_meter_mmol">mmol/L</string>
+    <string name="apex9_meter_mg">mg/dL</string>
+</resources>

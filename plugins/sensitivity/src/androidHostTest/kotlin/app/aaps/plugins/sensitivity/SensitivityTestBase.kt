@@ -5,12 +5,16 @@ import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.aps.AutosensData
 import app.aaps.core.interfaces.aps.AutosensDataStore
 import app.aaps.core.interfaces.aps.AutosensResult
+import app.aaps.core.interfaces.aps.Sensitivity
+import app.aaps.core.interfaces.profile.EffectiveProfile
 import app.aaps.core.keys.DoubleKey
 import app.aaps.core.keys.IntKey
 import app.aaps.shared.tests.TestBaseWithProfile
+import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
 /**
@@ -104,6 +108,37 @@ abstract class SensitivityTestBase : TestBaseWithProfile() {
                 cob = cob
             )
         }
+
+    protected fun checkInvalidDivisors(plugin: Sensitivity) {
+        val profile = mock<EffectiveProfile>()
+        fun result(maximum: Double, sensitivity: Double, deviation: Double): AutosensResult {
+            whenever(profile.getMaxDailyBasal()).thenReturn(maximum)
+            val rows = constantSeries(288, deviation)
+            rows.forEach { it.sens = sensitivity }
+            return plugin.detectSensitivity(autosensDataStore(rows), fromTime, toTime, profile, emptyList(), emptyList())
+        }
+        for (invalid in listOf(0.0, -1.0, Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            for (deviation in listOf(0.0, 0.5, -0.5)) {
+                assertThat(result(invalid, sens, deviation).invalidInput).isTrue()
+                assertThat(result(1.0, invalid, deviation).invalidInput).isTrue()
+            }
+        }
+        // Even positive divisors can overflow. Do not mask infinity by limiting it to a profile bound.
+        assertThat(result(Double.MIN_VALUE, sens, 0.5).copy().invalidInput).isTrue()
+        assertThat(result(1.0, Double.MIN_VALUE, 0.5).invalidInput).isTrue()
+        val valid = result(1.0, sens, 0.5)
+        assertThat(valid.invalidInput).isFalse()
+        assertThat(valid.ratio).isWithin(0.001).of(1.12)
+        assertThat(result(1.0, sens, 0.0).invalidInput).isFalse()
+    }
+
+    protected fun checkHistoryAccess(plugin: Sensitivity) {
+        val store = autosensDataStore(constantSeries(288, 0.5))
+        val result = plugin.detectSensitivity(store, fromTime, toTime, effectiveProfile, emptyList(), emptyList())
+        assertThat(result.ratio).isWithin(0.001).of(1.12)
+        // The real property acquires a lock. Fetch the working table only once per scan.
+        verify(store).autosensDataTable
+    }
 
     /** Mock [AutosensDataStore] backed by [entries]; [current] is returned by getAutosensDataAtTime. */
     protected fun autosensDataStore(

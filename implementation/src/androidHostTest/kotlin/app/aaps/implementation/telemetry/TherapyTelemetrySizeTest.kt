@@ -31,7 +31,14 @@ class TherapyTelemetrySizeTest {
         whenever(result.date).thenReturn(baseline)
         whenever(result.glucoseStatus).thenReturn(GlucoseStatusSMB(140.0,0.0,2.0,1.5,1.0,baseline))
         whenever(result.currentTemp).thenReturn(CurrentTemp(30,1.1,null))
-        whenever(result.mealData).thenReturn(MealData(carbs=40.0,mealCOB=20.0,lastCarbTime=baseline-60_000))
+        whenever(result.mealData).thenReturn(MealData(carbs=40.0,mealCOB=20.0,lastCarbTime=baseline-60_000).apply {
+            cobRowAt = baseline - 300_000L
+        })
+        whenever(result.autosensResult).thenReturn(AutosensResult().apply {
+            windowReview = OrefWindowReview(baseline - 300_000L, 2040, 1990, 8,
+                OrefMedianReview(116, 96, 0.275, 0.12), OrefMedianReview(313, 288, -0.75, -0.125))
+        })
+        assertTrue(TelemetrySanitizer.clean(ApsTelemetryFields.inputs(result)).has("oref1WindowShadow"))
         rt.predBGs=Predictions(IOB=List(48) { 140-it/2 },ZT=List(48) { 140-it/3 },
             COB=List(48) { 140+it/2 },UAM=List(48) { 140+it/3 })
         val input=TelemetrySanitizer.clean(ApsTelemetryFields.inputs(result))

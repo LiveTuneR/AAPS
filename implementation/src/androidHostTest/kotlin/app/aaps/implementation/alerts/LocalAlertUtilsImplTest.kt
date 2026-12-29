@@ -18,6 +18,7 @@ import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.IntKey
 import app.aaps.core.keys.interfaces.Preferences
+import app.aaps.core.ui.CoreUiStrings
 import app.aaps.implementation.alerts.keys.LocalAlertLongKey
 import app.aaps.shared.tests.TestBase
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import org.mockito.Mock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoInteractions
 import org.mockito.kotlin.whenever
@@ -96,6 +98,46 @@ class LocalAlertUtilsImplTest : TestBase() {
             whenever(persistenceLayer.insertPumpTherapyEventIfNewByTimestamp(any(), any(), any(), any(), any(), any()))
                 .thenReturn(PersistenceLayer.TransactionResult())
         }
+    }
+
+    @Test
+    fun `closed loop delay is reported once after a full window and clears on a new result`() {
+        whenever(config.APS).thenReturn(true)
+        val closed = now - T.mins(60).msecs()
+        fun observe(elapsed: Long, last: Long?) {
+            whenever(dateUtil.now()).thenReturn(now + elapsed)
+            localAlertUtils.checkLoopDelay(closed, now + elapsed - 10_000L, last)
+        }
+        observe(0, null)
+        observe(660_000L, null)
+        verifyNoInteractions(notificationManager)
+        observe(660_001L, null)
+        observe(960_000L, null)
+        verify(notificationManager).post(NotificationId.LOOP_RESULT_DELAYED, CoreUiStrings.loop_result_delayed, date = now + 660_001L)
+        observe(970_000L, now + 965_000L)
+        observe(980_000L, now + 965_000L)
+        verify(notificationManager).dismiss(NotificationId.LOOP_RESULT_DELAYED)
+        observe(1_640_000L, now + 965_000L)
+        verify(notificationManager).post(NotificationId.LOOP_RESULT_DELAYED, CoreUiStrings.loop_result_delayed, date = now + 1_640_000L)
+        verifyNoMoreInteractions(notificationManager)
+    }
+
+    @Test
+    fun `stale or future data and restarting closed mode cannot trigger a delay notice`() {
+        whenever(config.APS).thenReturn(true)
+        val closed = now - 7_200_000L
+        localAlertUtils.checkLoopDelay(closed, now, null)
+        val later = now + 900_000L
+        whenever(dateUtil.now()).thenReturn(later)
+        localAlertUtils.checkLoopDelay(closed, now, null)
+        localAlertUtils.checkLoopDelay(closed, later, null)
+        localAlertUtils.checkLoopDelay(null, later, null)
+        localAlertUtils.checkLoopDelay(closed, later + 1, null)
+        localAlertUtils.checkLoopDelay(closed, later, later + 1)
+        localAlertUtils.checkLoopDelay(closed, later, null)
+        whenever(dateUtil.now()).thenReturn(later + 900_000L)
+        localAlertUtils.checkLoopDelay(later + 850_000L, later + 900_000L, now)
+        verifyNoInteractions(notificationManager)
     }
 
     @Test

@@ -7,6 +7,7 @@ import app.aaps.core.data.model.CA
 import app.aaps.core.data.model.CAL
 import app.aaps.core.data.model.EB
 import app.aaps.core.data.model.EPS
+import app.aaps.core.data.model.PS
 import app.aaps.core.data.model.GV
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.data.model.HR
@@ -395,11 +396,17 @@ class OverviewDataCacheImpl(
             // TT and EPS chip observers are handled below in Category B reactive graph observers
             // RM chip observer is also handled below in Category B
 
-            // Refresh trend arrow after bucketed data is created (bucketed data is ready after this event)
+            // Refresh trend arrow after bucketed data is created (bucketed data is ready after this event).
+            // This event comes with every new BG, so the TBR chip is read again here too. Two changes of
+            // the chip write nothing to the database, so no observer below sees them (#5744):
+            // - The scheduled basal changes during the day. The percent is a share of that basal.
+            // - A TBR starts. A pump clock ahead of the phone gives the row a start in the future, and the
+            //   read after the write can come before that start and find no TBR.
             scope.launch {
                 rxBus.toFlow(EventBucketedDataCreated::class).collect {
-                    aapsLogger.debug(LTag.UI, "Bucketed data created, refreshing BgInfo for trend arrow")
+                    aapsLogger.debug(LTag.UI, "Bucketed data created, refreshing BgInfo for trend arrow and TBR")
                     updateBgInfoFromDatabase()
+                    updateTbrFromDatabase()
                 }
             }
 
@@ -503,7 +510,7 @@ class OverviewDataCacheImpl(
                         .collect { updateTempTargetFromDatabase() }
                 }
             }
-            // EPS changes affect EPS graph, profile chip, TT chip, target line, and basal
+            // EPS changes affect EPS graph, profile chip, TT chip, TBR chip, target line, and basal
             scope.launch {
                 persistenceLayer.observeChanges(EPS::class)
                     .compensateForClockSkew(config, dateUtil)
@@ -513,9 +520,20 @@ class OverviewDataCacheImpl(
                         delay(500) // Allow ProfileFunctionImpl cache invalidation
                         updateProfileFromDatabase()
                         updateTempTargetFromDatabase()
+                        // The TBR chip shows a share of the profile basal. A new profile changes that share
+                        // while the TBR row stays the same, so the TB observer below does not run. Without
+                        // this call a TBR in U/h kept the percent of the old profile until its end (#5744).
+                        updateTbrFromDatabase()
                         rebuildTargetLine()
                         rebuildBasalGraph()
                     }
+            }
+            // How long a temporary switch lasts is in the PS, not the EPS: a PS made longer or shorter writes no EPS
+            scope.launch {
+                persistenceLayer.observeChanges(PS::class)
+                    .compensateForClockSkew(config, dateUtil)
+                    .debounce(300)
+                    .collect { updateProfileFromDatabase() }
             }
 
             // Observe basal-related DB changes
@@ -677,8 +695,7 @@ class OverviewDataCacheImpl(
                 state = TempTargetState.ACTIVE,
                 timestamp = tempTarget.timestamp,
                 duration = tempTarget.duration,
-                reason = tempTarget.reason,
-                recordId = tempTarget.id
+                reason = tempTarget.reason
             )
         } else {
             // No active TT - check profile
@@ -717,10 +734,12 @@ class OverviewDataCacheImpl(
 
         if (profile is ProfileSealed.EPS) {
             val eps = profile.value
-            isModified = eps.originalPercentage != 100 || eps.originalTimeshift != 0L || eps.originalDuration != 0L
+            // The EPS has no duration: a temporary switch is the requested one, with its own start and end
+            val temporary = profileFunction.getRequestedProfile()?.takeIf { it.duration > 0 }
+            isModified = eps.originalPercentage != 100 || eps.originalTimeshift != 0L || temporary != null
             percentage = eps.originalPercentage
-            timestamp = eps.timestamp
-            duration = eps.originalDuration
+            timestamp = temporary?.timestamp ?: eps.timestamp
+            duration = temporary?.duration ?: 0L
         }
 
         _profileFlow.value = ProfileDisplayData(
@@ -729,8 +748,7 @@ class OverviewDataCacheImpl(
             isModified = isModified,
             percentage = percentage,
             timestamp = timestamp,
-            duration = duration,
-            originalPsId = (profile as? ProfileSealed.EPS)?.value?.originalPsId
+            duration = duration
         )
     }
 
@@ -783,7 +801,7 @@ class OverviewDataCacheImpl(
         }
         // Pull timing from the active TB row for expiry detection on ticks. Extended boluses
         // converted to TBR (EB-as-TB) won't have a TB row; state is still correct but the
-        // ViewModel won't auto-refresh on expiry — the next TB/EB DB event catches it.
+        // ViewModel won't auto-refresh on expiry — the next TB DB event or BG catches it.
         val activeTb = if (state != TbrState.NONE) persistenceLayer.getTemporaryBasalActiveAt(now) else null
         _tbrFlow.value = TbrDisplayData(
             state = state,
@@ -1024,29 +1042,11 @@ class OverviewDataCacheImpl(
 
         val rmRecords = persistenceLayer.getRunningModesFromTimeToTime(fromTime, endTime, true)
 
-        // Every moment the effective mode can change: the start of the window, each record, and the
-        // planned end of each temporary record. Nothing is written when a temporary mode runs out - that
-        // moment exists only as timestamp + duration - so without those boundaries a finished suspend
-        // stayed on the belt until the next record arrived.
-        val boundaries = buildList {
-            add(fromTime)
-            for (rm in rmRecords) {
-                if (rm.timestamp in fromTime..endTime) add(rm.timestamp)
-                if (rm.isTemporary()) {
-                    val expiry = rm.timestamp + rm.duration
-                    if (expiry in fromTime..endTime) add(expiry)
-                }
-            }
-        }.distinct().sorted()
-
-        // Ask the resolver the rest of the app uses instead of flattening the records here. A running
-        // mode is two layers - a permanent mode with an optional temporary one over it, newest wins -
-        // and that rule lives in getRunningModeActiveAt. Sampling it keeps the belt from disagreeing
-        // with what the loop thinks it is doing, and brings back the permanent mode by itself once a
-        // temporary one has run out.
-        val samples = boundaries.map { it to persistenceLayer.getRunningModeActiveAt(it).mode }
-
-        _runningModeGraphFlow.value = RunningModeGraphData(segments = mergeRunningModeSegments(samples, endTime))
+        val segments = runningModeBands(fromTime, endTime, rmRecords) { at ->
+            if (config.AAPSCLIENT) persistenceLayer.getRunningModeActiveAtOrNull(at)
+            else persistenceLayer.getRunningModeActiveAt(at)
+        }
+        _runningModeGraphFlow.value = RunningModeGraphData(segments = segments)
     }
 
     private suspend fun rebuildTargetLine(): Unit = targetLineRebuildMutex.withLock {
@@ -1398,6 +1398,29 @@ internal fun graphEndTime(latestPredictionsTime: Long?, toTime: Long): Long =
     max(latestPredictionsTime ?: 0L, toTime)
 
 /**
+ * The range query only returns records that start inside the window. A temporary mode already
+ * in progress at its left edge can end without a new record. Ask the same resolver as the loop
+ * at that expiry, including if that exposes an earlier overlapping temporary mode. Do not query
+ * the planned end of a record that was already superseded, or the right edge (zero width).
+ */
+internal suspend fun runningModeBands(
+    fromTime: Long, endTime: Long, records: List<RM>, activeAt: suspend (Long) -> RM?
+): List<RunningModeSegment> {
+    val samples = mutableListOf<Pair<Long, RM.Mode?>>()
+    var at = fromTime
+    val starts = records.map { it.timestamp }.filter { it > fromTime && it < endTime }.distinct().sorted()
+    for (boundary in starts + endTime) {
+        while (at < boundary) {
+            val active = activeAt(at)
+            samples.add(at to active?.mode)
+            val expiry = active?.takeIf { it.isTemporary() && it.timestamp <= at }?.let { it.timestamp + it.duration }
+            at = if (expiry != null && expiry > at && expiry < boundary) expiry else boundary
+        }
+    }
+    return mergeRunningModeSegments(samples, endTime)
+}
+
+/**
  * Turns running mode samples into bands for the treatment belt.
  *
  * Each sample holds from its own time until the next one, and the last runs to [endTime]; neighbours
@@ -1407,14 +1430,14 @@ internal fun graphEndTime(latestPredictionsTime: Long?, toTime: Long): Long =
  * @param samples mode at each boundary, in ascending time order
  * @param endTime right edge of the graph - where the last band stops
  */
-internal fun mergeRunningModeSegments(samples: List<Pair<Long, RM.Mode>>, endTime: Long): List<RunningModeSegment> {
+internal fun mergeRunningModeSegments(samples: List<Pair<Long, RM.Mode?>>, endTime: Long): List<RunningModeSegment> {
     val segments = mutableListOf<RunningModeSegment>()
     for ((index, sample) in samples.withIndex()) {
         val (start, mode) = sample
         val end = samples.getOrNull(index + 1)?.first ?: endTime
-        if (end <= start) continue
+        if (end <= start || mode == null) continue
         val last = segments.lastOrNull()
-        if (last != null && last.mode == mode) segments[segments.lastIndex] = last.copy(endTime = end)
+        if (last != null && last.mode == mode && last.endTime == start) segments[segments.lastIndex] = last.copy(endTime = end)
         else segments.add(RunningModeSegment(mode, start, end))
     }
     return segments

@@ -116,12 +116,13 @@ class StatusV1(
     val reservoir get() = getUnsignedInt(command.objectData, 54)
 
     /** Current alarms list */
-    val alarms get() = buildList {
+    val alarmCodes get() = buildList {
         for (i in 0..<9) {
             val raw = getUnsignedShort(command.objectData, 58 + 2 * i)
-            if (raw != 0) add(Alarm.entries.find { it.raw == raw } ?: Alarm.Unknown)
+            if (raw != 0 && raw != Alarm.NoError.raw) add(raw)
         }
     }
+    val alarms get() = alarmCodes.map { raw -> Alarm.entries.find { it.raw == raw } ?: Alarm.Unknown }
 
     /** Current basal rate in 0.025U steps */
     val currentBasalRate get() = getUnsignedShort(command.objectData, 78)

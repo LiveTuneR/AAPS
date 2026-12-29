@@ -3,8 +3,11 @@ package app.aaps.wear.wearStepCount
 import android.content.Context
 import android.hardware.Sensor
 import android.hardware.SensorEvent
+import android.hardware.SensorManager
+import android.hardware.SensorEventListener
 import app.aaps.core.interfaces.rx.AapsSchedulers
 import app.aaps.core.interfaces.rx.weardata.EventData.ActionStepsRate
+import app.aaps.core.interfaces.rx.weardata.StepWindows
 import app.aaps.wear.AAPSLoggerTest
 import com.google.common.truth.Truth.assertThat
 import io.reactivex.rxjava3.core.Scheduler
@@ -14,6 +17,9 @@ import org.junit.jupiter.api.Test
 import org.mockito.ArgumentMatchers.any
 import org.mockito.ArgumentMatchers.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.whenever
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
@@ -51,7 +57,7 @@ internal class StepCountListenerTest {
             )
         ).thenReturn(schedule)
         val listener = StepCountListener(ctx, aapsLogger, aapsSchedulers)
-        listener.sendStepsRate = { list -> emitted.add(list) }
+        listener.onSample = { emitted.add(StepWindows.expand(it)) }
         return listener
     }
 
@@ -261,6 +267,74 @@ internal class StepCountListenerTest {
         // 10 + 25 + 65 = 100 accumulated into the single current bucket.
         if (stable) assertThat(d180.steps180min).isEqualTo(100)
         else assertThat(d180.steps180min).isAtLeast(0)
+        listener.dispose()
+    }
+
+    @Test fun noCounterOrNoPermissionLeavesNoAuxiliarySubscriptionOrPeriodicJob() {
+        val ctx: Context = mock()
+        val manager: SensorManager = mock()
+        whenever(ctx.getSystemService(Context.SENSOR_SERVICE)).thenReturn(manager)
+        whenever(manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)).thenReturn(null).thenThrow(SecurityException())
+        repeat(2) {
+            val listener = StepCountListener(ctx, aapsLogger, aapsSchedulers)
+            assertThat(listener.isDisposed).isTrue()
+            listener.dispose()
+        }
+        verify(manager, never()).getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        verify(manager, never()).getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        org.mockito.kotlin.verifyNoInteractions(aapsSchedulers.io)
+    }
+
+    @Test fun oneMovementUnregistersOnlyTheAuxiliarySensorAndCounterResetIsNotNegative() {
+        val ctx: Context = mock()
+        val manager: SensorManager = mock()
+        val counter: Sensor = mock()
+        val detector: Sensor = mock()
+        whenever(ctx.getSystemService(Context.SENSOR_SERVICE)).thenReturn(manager)
+        whenever(manager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)).thenReturn(counter)
+        whenever(manager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)).thenReturn(detector)
+        whenever(manager.registerListener(any<SensorEventListener>(), any<Sensor>(), eq(SensorManager.SENSOR_DELAY_NORMAL))).thenReturn(true)
+        whenever(aapsSchedulers.io.schedulePeriodicallyDirect(any(),eq(40_000L),eq(40_000L),eq(TimeUnit.MILLISECONDS))).thenReturn(schedule)
+        val listener = StepCountListener(ctx, aapsLogger, aapsSchedulers)
+        listener.onSample = { emitted.add(StepWindows.expand(it)) }
+        assertThat(listener.isDisposed).isFalse()
+        verify(manager, never()).getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        repeat(3) { listener.onSensorChanged(stepDetectorEvent(1.0f)) }
+        verify(manager, times(1)).unregisterListener(listener, detector)
+        verify(manager, never()).unregisterListener(listener, counter)
+        listOf(100, 110, 0, 3).forEach { listener.onSensorChanged(stepCounterEvent(it)) }
+        listener.send(1000L)
+        assertThat(emitted.single().first().steps30min).isEqualTo(13)
+        listener.dispose()
+        listener.dispose()
+        assertThat(listener.isDisposed).isTrue()
+        verify(manager, times(1)).unregisterListener(listener)
+        verify(schedule, times(1)).dispose()
+    }
+
+    @Test fun onePacketMatchesAllOriginalWindowsAtEveryBoundary() {
+        val listener = create()
+        val sent = mutableListOf<ActionStepsRate>()
+        listener.onSample = { sent.add(it) }
+        val blocks = (-1..40).map { it to (100 + it) }
+        val bucket = currentBucket()
+        putBlocks(listener, *blocks.toTypedArray())
+        org.junit.jupiter.api.Assumptions.assumeTrue(currentBucket() == bucket)
+        listener.send(1_700_000_000_000L, bucket)
+        val sample = sent.single()
+        assertThat(sample.allStepWindows).isTrue()
+        val expanded = StepWindows.expand(sample)
+        assertThat(expanded).hasSize(6)
+        for (row in expanded) {
+            assertThat(row.allStepWindows).isFalse()
+            fun sum(range: IntRange) = blocks.filter { it.first in range }.sumOf { it.second }
+            assertThat(row.steps5min).isEqualTo(sum(1..1))
+            assertThat(row.steps10min).isEqualTo(sum(1..2))
+            assertThat(row.steps15min).isEqualTo(sum(1..3))
+            assertThat(row.steps30min).isEqualTo(sum(0..5))
+            assertThat(row.steps60min).isEqualTo(sum(0..11))
+            assertThat(row.steps180min).isEqualTo(sum(0..35))
+        }
         listener.dispose()
     }
 }

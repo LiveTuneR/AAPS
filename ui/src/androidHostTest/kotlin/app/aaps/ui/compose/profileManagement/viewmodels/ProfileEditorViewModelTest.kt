@@ -10,6 +10,7 @@ import app.aaps.core.objects.extensions.singleBlock
 import app.aaps.core.objects.extensions.singleTargetBlock
 import app.aaps.shared.tests.TestBaseWithProfile
 import com.google.common.truth.Truth.assertThat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -97,6 +100,69 @@ internal class ProfileEditorViewModelTest : TestBaseWithProfile() {
 
         verify(profileRepository, never()).add(any())
         verify(profileRepository, never()).replace(any(), any())
+    }
+
+    @Test
+    fun oneSaveClearsDirtyAfterImmediateRepositoryEcho() = runTest {
+        publish(profile("Before"))
+        sut.selectProfile(0)
+        sut.updateProfileName("After")
+        whenever(profileRepository.replace(any(), any())).thenAnswer {
+            publish(it.getArgument<SingleProfile>(1))
+            Result.success(Unit)
+        }
+        sut.saveProfile()
+        verify(profileRepository).replace(eq(0), any())
+        assertThat(profilesFlow.value.single().name).isEqualTo("After")
+        assertThat(sut.uiState.value.isEdited).isFalse()
+        assertThat(sut.uiState.value.isSaving).isFalse()
+        assertThat(sut.uiState.value.saveFailed).isFalse()
+    }
+
+    @Test
+    fun delayedSaveDoesNotClearLaterTypingOrInsertTwice() = runTest {
+        val allowWrite = CompletableDeferred<Unit>()
+        profileRepository.stub {
+            onBlocking { add(any()) } doSuspendableAnswer {
+                val data = it.getArgument<SingleProfile>(0)
+                allowWrite.await()
+                publish(data)
+                Result.success(Unit)
+            }
+        }
+        sut.startNewProfileDraft()
+        sut.updateProfileName("First name")
+        sut.saveProfile()
+        assertThat(sut.uiState.value.isSaving).isTrue()
+        sut.saveProfile()
+        sut.updateProfileName("Still editing")
+        allowWrite.complete(Unit)
+        verify(profileRepository).add(any())
+        assertThat(profilesFlow.value.single().name).isEqualTo("First name")
+        assertThat(sut.uiState.value.isSaving).isFalse()
+        assertThat(sut.uiState.value.isEdited).isTrue()
+        assertThat(sut.uiState.value.currentProfile?.name).isEqualTo("Still editing")
+        whenever(profileRepository.replace(any(), any())).thenReturn(Result.success(Unit))
+        sut.saveProfile()
+        verify(profileRepository).replace(eq(0), any())
+        assertThat(sut.uiState.value.isEdited).isFalse()
+    }
+
+    @Test
+    fun failedWriteLeavesUnsavedChangesAvailableForRetry() = runTest {
+        publish(profile("Before"))
+        sut.selectProfile(0)
+        sut.updateProfileName("Retained")
+        whenever(profileRepository.replace(any(), any())).thenReturn(
+            Result.failure(IllegalStateException("store busy")), Result.success(Unit))
+        sut.saveProfile()
+        assertThat(sut.uiState.value.isSaving).isFalse()
+        assertThat(sut.uiState.value.saveFailed).isTrue()
+        assertThat(sut.uiState.value.isEdited).isTrue()
+        assertThat(sut.uiState.value.currentProfile?.name).isEqualTo("Retained")
+        sut.saveProfile()
+        assertThat(sut.uiState.value.saveFailed).isFalse()
+        assertThat(sut.uiState.value.isEdited).isFalse()
     }
 
     @Test

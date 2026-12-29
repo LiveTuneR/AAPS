@@ -91,7 +91,8 @@ class OpenAPSAMAPlugin(
                 apsPlugin = plugin as APS,
                 rxBus = rxBus,
                 rh = rh,
-                dateUtil = dateUtil
+                dateUtil = dateUtil,
+                canCalculate = config.APS && !config.AAPSCLIENT && !config.PUMPCONTROL
             )
         }
         .icon(IcPluginOpenAPS)
@@ -104,9 +105,10 @@ class OpenAPSAMAPlugin(
 ), APS, PluginConstraints {
 
     // last values
-    override var lastAPSRun: Long = 0
+    @kotlin.concurrent.Volatile
+    final override var publishedRun = APS.PublishedRun()
+        private set
     override val algorithm = APSResult.Algorithm.AMA
-    override var lastAPSResult: APSResult? = null
 
     // No temp basal check here - see the note in OpenAPSSMBPlugin. SafetyPlugin.isLoopInvocationAllowed
     // owns that rule.
@@ -114,7 +116,7 @@ class OpenAPSAMAPlugin(
     override suspend fun invoke(initiator: String, tempBasalFallback: Boolean) = withContext(Dispatchers.Default) {
 
         aapsLogger.debug(LTag.APS, "invoke from $initiator tempBasalFallback: $tempBasalFallback")
-        lastAPSResult = null
+        publishedRun = APS.PublishedRun(lastAPSRun)
         val glucoseStatus = glucoseStatusProvider.glucoseStatusData
         val profile = profileFunction.getProfile()
         val pump = activePlugin.activePump
@@ -265,8 +267,7 @@ class OpenAPSAMAPlugin(
             determineBasalResult.currentTemp = currentTemp
             determineBasalResult.oapsProfile = oapsProfile
             determineBasalResult.mealData = mealData
-            lastAPSResult = determineBasalResult
-            lastAPSRun = now
+            publishedRun = APS.PublishedRun(now, determineBasalResult)
             aapsLogger.debug(LTag.APS, "Result: $it")
             rxBus.send(EventAPSCalculationFinished())
         }

@@ -1,5 +1,7 @@
 package app.aaps.implementation.maintenance
 
+import app.aaps.core.data.model.BS
+import app.aaps.core.data.model.GV
 import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.alerts.LocalAlertUtils
 import app.aaps.core.interfaces.db.PersistenceLayer
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mock
 import org.mockito.kotlin.any
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -167,6 +170,36 @@ class PeriodicMaintenanceTest : TestBase() {
         verify(preferences).put(LongNonKey.LastCleanupCutoff, now - keep)
     }
 
+    @Test fun restoredDatabaseWithoutPreferencesDoesNotLoseHistoryAfterForwardClockJump() = runTest {
+        val real = T.days(400).msecs()
+        val jumped = real + T.days(200).msecs()
+        whenever(dateUtil.now()).thenReturn(jumped)
+        val glucose = mock<GV>()
+        whenever(glucose.timestamp).thenReturn(jumped)
+        val bolus = mock<BS>()
+        whenever(bolus.timestamp).thenReturn(real)
+        whenever(persistenceLayer.getLastGlucoseValue()).thenReturn(glucose)
+        whenever(persistenceLayer.getNewestBolus()).thenReturn(bolus)
+        sut.runOnce()
+        verify(persistenceLayer).cleanupDatabase(eq(real - keep), eq(false))
+        verify(preferences).put(LongNonKey.LastCleanupCutoff, real - keep)
+    }
+
+    @Test fun databaseMaintenanceFailureDoesNotSuppressAlertsOrRetryOnEveryTick() = runTest {
+        val now = T.days(400).msecs()
+        whenever(dateUtil.now()).thenReturn(now)
+        whenever(persistenceLayer.cleanupDatabase(any(), any())).thenThrow(IllegalStateException("busy")).thenReturn("OK")
+        sut.runOnce()
+        whenever(dateUtil.now()).thenReturn(now + 300_000L)
+        sut.runOnce()
+        verify(preferences, never()).put(eq(LongNonKey.LastCleanupRun), any<Long>())
+        whenever(dateUtil.now()).thenReturn(now + 1_800_000L)
+        sut.runOnce()
+        verify(localAlertUtils, org.mockito.kotlin.times(3)).checkStaleBGAlert()
+        verify(persistenceLayer, org.mockito.kotlin.times(2)).cleanupDatabase(any(), any())
+        verify(preferences).put(LongNonKey.LastCleanupRun, now + 1_800_000L)
+    }
+
     /** A new install has no history to protect, so there is no limit. */
     @Test
     fun `the first run ever is not limited`() = runTest {
@@ -194,6 +227,20 @@ class PeriodicMaintenanceTest : TestBase() {
      * likes. That is what lets Android keep its fifteen-minute WorkManager schedule and the other
      * shells use a five-minute ticker without either needing to know about the other.
      */
+    @Test fun fiveMinuteTicksRetainAllAlarmsButInspectStorageTwicePerHour() = runTest {
+        val start = T.days(12).msecs()
+        whenever(preferences.get(LongNonKey.LastCleanupRun)).thenReturn(start)
+        repeat(12) { tick ->
+            whenever(dateUtil.now()).thenReturn(start + tick * 300_000L)
+            org.junit.jupiter.api.Assertions.assertEquals(tick % 6 == 0, sut.runOnce())
+        }
+        verify(localAlertUtils, org.mockito.kotlin.times(12)).checkStaleBGAlert()
+        verify(localAlertUtils, org.mockito.kotlin.times(12)).shortenSnoozeInterval()
+        verify(maintenance, org.mockito.kotlin.times(2)).deleteLogs(PeriodicMaintenance.KEEP_LOG_FILES)
+        whenever(dateUtil.now()).thenReturn(start - 1)
+        org.junit.jupiter.api.Assertions.assertTrue(sut.runOnce())
+    }
+
     @Test
     fun `a pass is safe to repeat`() = runTest {
         val now = T.days(10).msecs()

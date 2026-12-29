@@ -21,7 +21,7 @@ class ChargingStateReceiverTest : TestBaseWithProfile() {
 
     @BeforeEach
     fun setUp() {
-        receiverStatusStore = ReceiverStatusStoreImpl(context)
+        receiverStatusStore = ReceiverStatusStoreImpl(context, kotlinx.coroutines.test.TestScope().backgroundScope, aapsLogger)
         chargingStateReceiver = ChargingStateReceiver().also {
             it.aapsLogger = aapsLogger
             it.receiverStatusStore = receiverStatusStore

@@ -127,6 +127,6 @@ open class ConnectivityGate(
             aapsLogger.error(logTag, "Cannot read the network name on this platform, so the allowed network list is ignored")
             return true
         }
-        return allowed.split(";").contains(ev.ssid)
+        return ev.hasKnownSsid && allowed.split(";").contains(ev.ssid)
     }
 }

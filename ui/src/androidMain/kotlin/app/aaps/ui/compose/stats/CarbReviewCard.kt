@@ -36,6 +36,7 @@ private val MealTag.textId get() = when (this) {
     MealTag.UNKNOWN -> R.string.review_tag_unknown
     MealTag.WITH_FOOD -> R.string.review_tag_with
     MealTag.WITHOUT_FOOD -> R.string.review_tag_without
+    MealTag.LOW_TREATMENT -> R.string.review_tag_low
 }
 
 private val ReviewFilter.textId get() = when (this) {
@@ -44,6 +45,7 @@ private val ReviewFilter.textId get() = when (this) {
     ReviewFilter.GAPS -> R.string.review_filter_gaps
     ReviewFilter.WITH_FOOD -> R.string.review_tag_with
     ReviewFilter.WITHOUT_FOOD -> R.string.review_tag_without
+    ReviewFilter.LOW_TREATMENT -> R.string.review_tag_low
     ReviewFilter.UNKNOWN -> R.string.review_tag_unknown
 }
 
@@ -97,8 +99,12 @@ private fun CarbDetail(snapshot: CarbReview, vm: StatsViewModel) {
     entry.previousMinutes?.let { minutes ->
         Text(stringResource(R.string.review_previous, minutes), style = type.bodyMedium, color = color.onSurfaceVariant)
     }
-    if (entry.extended) Text(stringResource(R.string.review_extended), color = color.primary)
+    if (entry.extended) Text(stringResource(R.string.review_extended_window, entry.durationMs / 60_000L), color = color.primary)
     if (entry.overlaps) Text(stringResource(R.string.review_overlap), color = color.primary)
+    entry.laterExtended.forEach { later ->
+        Text(stringResource(R.string.review_later_extended, vm.dateUtil.timeString(later.at),
+            NumberFormat.getNumberInstance().format(later.grams), later.durationMs / 60_000L), style = type.bodyMedium)
+    }
     Text(stringResource(R.string.review_tag_explain), style = type.bodyMedium)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MealTag.entries.forEach { option ->
@@ -135,9 +141,12 @@ private fun CarbDetail(snapshot: CarbReview, vm: StatsViewModel) {
     if (entry.trace.isNotEmpty()) {
         val ceiling = graphCeiling(entry.trace.map { it.value })
         val low = entry.trace.minOf { it.value }
-        val high = entry.trace.maxOf { it.value }
+        val peak = requireNotNull(entry.observedPeak)
+        val high = peak.value
         val summary = stringResource(R.string.review_span, profile.fromMgdlToStringInUnits(low), profile.fromMgdlToStringInUnits(high))
         Text(summary, style = type.bodyMedium, color = color.onSurfaceVariant)
+        val origin = if (peak.imported) R.string.review_peak_archive else R.string.review_peak_time
+        Text(stringResource(origin, vm.dateUtil.timeString(entry.time + peak.offsetMs)), style = type.bodyMedium)
         val archived = entry.trace.count { it.imported }
         if (archived > 0) Text(stringResource(R.string.history_lumi_count, archived))
         ChartFrame(vm, ceiling, listOf("0", "+1", "+2", "+3", "+4")) {
@@ -153,6 +162,8 @@ private fun CarbDetail(snapshot: CarbReview, vm: StatsViewModel) {
                         drawCircle(color.tertiary, 3.dp.toPx(), position(point))
                         drawCircle(color.surface, 1.5.dp.toPx(), position(point))
                     } else drawCircle(color.primary, 1.7.dp.toPx(), position(point))
+                    if (point === peak) drawCircle(color.onSurface, 5.dp.toPx(), position(point),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
                 }
             }
         }
@@ -177,6 +188,9 @@ private fun CarbDetail(snapshot: CarbReview, vm: StatsViewModel) {
         }
     }
     Text(stringResource(R.string.review_counts, entry.normalCount, entry.smbCount), style = type.bodyLarge)
+    entry.firstSmbAt?.let { first ->
+        Text(stringResource(R.string.review_smb_first, vm.dateUtil.timeString(first), entry.firstHourSmbCount), style = type.bodyMedium)
+    }
     Text(stringResource(R.string.review_note), style = type.bodyMedium, color = color.onSurfaceVariant)
     if (!busy) notes?.let { MealExport(rows, it) }
 }

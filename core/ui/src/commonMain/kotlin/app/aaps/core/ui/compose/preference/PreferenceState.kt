@@ -15,6 +15,11 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
 import app.aaps.core.data.format.NumberFormat
 import app.aaps.core.data.format.NumberFormatPlatform
 import app.aaps.core.interfaces.profile.ProfileUtil
+import app.aaps.core.interfaces.profile.OverviewMarks
+import app.aaps.core.data.configuration.Constants
+import app.aaps.core.data.model.GlucoseUnit
+import kotlin.math.roundToInt
+import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.interfaces.BooleanNonPreferenceKey
 import app.aaps.core.keys.interfaces.BooleanPreferenceKey
@@ -32,7 +37,6 @@ import app.aaps.core.keys.interfaces.StringPreferenceKey
 import app.aaps.core.keys.interfaces.SyncDirection
 import app.aaps.core.keys.interfaces.UnitDoublePreferenceKey
 import app.aaps.core.keys.interfaces.VisibilityContext
-import app.aaps.core.keys.interfaces.observeHardenedMode
 import app.aaps.core.ui.compose.LocalClientRole
 import app.aaps.core.ui.compose.LocalConfig
 import app.aaps.core.ui.compose.LocalMasterReachable
@@ -136,11 +140,6 @@ fun calculatePreferenceVisibility(
         visible = false
     }
 
-    // Check hardened mode: the value is forced to its default, so the row would be a switch that does nothing.
-    if (preferenceKey is BooleanPreferenceKey && preferenceKey.defaultedByHardenedMode && hardenedModeState()) {
-        visible = false
-    }
-
     // Check the platform. A row whose key does not name this one cannot be honoured here, so it is
     // not drawn rather than drawn and wired to nothing - see PreferenceKey.platforms.
     if (config.platform !in preferenceKey.platforms) {
@@ -210,21 +209,6 @@ fun calculatePreferenceVisibility(
         enabled = false
 
     return PreferenceVisibilityState(visible, enabled)
-}
-
-/**
- * [Preferences.hardenedMode], read so that the row recomposes when it can change.
- *
- * The switch and simple mode are read through the shared state map first only to subscribe to them:
- * the map is what changes when the user flips the switch on this screen, or when sync writes it. The
- * rule itself stays in one place, [Preferences.hardenedMode]. A flow is not used here on purpose: many
- * Compose tests run with a mocked [Preferences], and a mocked `observe` returns null.
- */
-@Composable
-private fun hardenedModeState(): Boolean {
-    rememberPreferenceBooleanState(BooleanKey.HardenedMode).value
-    rememberPreferenceBooleanState(BooleanKey.GeneralSimpleMode).value
-    return LocalPreferences.current.hardenedMode
 }
 
 /**
@@ -330,11 +314,6 @@ private fun setSharedBooleanState(map: SnapshotStateMap<String, Any?>, key: Stri
     map["boolean:$key"] = value
 }
 
-/** Forgets a cached boolean so the next read seeds it again from the preference. See [clearSharedStringState]. */
-private fun clearSharedBooleanState(map: SnapshotStateMap<String, Any?>, key: String) {
-    map.remove("boolean:$key")
-}
-
 private fun getSharedStringState(map: SnapshotStateMap<String, Any?>, key: String, initialValue: String): String {
     return map.getOrPut("string:$key") { initialValue } as String
 }
@@ -387,15 +366,6 @@ internal suspend fun observeSyncedKeysIntoState(
 ): Unit = coroutineScope {
     preferences.getSyncKeys().forEach { key ->
         sharedStateUpdaterFor(key, preferences, sharedStates)?.let { updater -> launch { updater() } }
-    }
-    // A row that hardened mode forces caches the forced value. Forget the cached values when hardened mode
-    // changes, so a row that shows again reads its stored value, not the one it was forced to. Example: the
-    // WebSocket row would still say "on" after hardened mode is turned off on this same screen.
-    val hardenedKeys = preferences.getAllPreferenceKeys().filter { it is BooleanPreferenceKey && it.defaultedByHardenedMode }
-    if (hardenedKeys.isNotEmpty()) launch {
-        preferences.observeHardenedMode().drop(1).collect {
-            hardenedKeys.forEach { key -> clearSharedBooleanState(sharedStates, key.key) }
-        }
     }
 }
 
@@ -636,13 +606,18 @@ class UnitDoublePreferenceState(
     val displayValue: String
         get() = _displayValue.value
 
-    fun updateDisplayValue(newValue: String) {
+    fun updateDisplayValue(newValue: String): Boolean {
+        val displayDouble = newValue.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return false
+        val mgdlValue = if (key is UnitDoubleKey && OverviewMarks.contains(key)) {
+            val raw = if (profileUtil.units == GlucoseUnit.MGDL) displayDouble else displayDouble * Constants.MMOLL_TO_MGDL
+            if (!raw.isFinite() || raw.roundToInt() !in key.minMgdl..key.maxMgdl) return false
+            if (OverviewMarks.plan(mapOf(key to raw), preferences::getRaw) == null) return false
+            raw
+        } else profileUtil.convertToMgdlDetect(displayDouble)
         _displayValue.value = newValue
         setSharedStringState(sharedStates, "unit_display:${key.key}", newValue)
-        // Convert from display units back to mg/dL for storage
-        val displayDouble = newValue.toDoubleOrNull() ?: return
-        val mgdlValue = profileUtil.convertToMgdlDetect(displayDouble)
         preferences.put(key, mgdlValue)
+        return true
     }
 }
 
@@ -653,9 +628,9 @@ class UnitDoublePreferenceState(
  * see [sharedStateUpdaterFor]. Two copies of this would be two ways of rounding the same number, and
  * the row would flicker between them as edits arrived.
  */
-private fun formatUnitDoubleForDisplay(profileUtil: ProfileUtil, storedValue: Double): String {
-    val displayValue = profileUtil.valueInCurrentUnitsDetect(storedValue)
-    val isMgdl = displayValue == storedValue || (storedValue > 0 && displayValue / storedValue > 0.9)
+private fun formatUnitDoubleForDisplay(profileUtil: ProfileUtil, key: UnitDoublePreferenceKey, storedValue: Double): String {
+    val displayValue = OverviewMarks.display(key, storedValue, profileUtil)
+    val isMgdl = profileUtil.units == GlucoseUnit.MGDL
     val precision = if (isMgdl) 0 else 1
     // SEPARATOR_DOT, not the locale separator: this string is parsed back as a number when edited.
     return NumberFormat.withDecimalsHalfUp(precision).format(displayValue, NumberFormatPlatform.SEPARATOR_DOT)
@@ -670,7 +645,7 @@ fun rememberUnitDoublePreferenceState(
     val sharedStates = LocalSharedPreferenceStates.current
 
     // Back the display value with the shared state map so it's reactive
-    val formatted = formatUnitDoubleForDisplay(profileUtil, preferences.getRaw(key))
+    val formatted = formatUnitDoubleForDisplay(profileUtil, key, preferences.getRaw(key))
     val displayState = remember(key) {
         mutableStateOf(getSharedStringState(sharedStates, "unit_display:${key.key}", formatted))
     }

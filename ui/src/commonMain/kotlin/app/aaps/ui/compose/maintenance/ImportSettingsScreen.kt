@@ -162,15 +162,18 @@ fun ImportSettingsScreen(
             // Nothing has been written yet, so Cancel genuinely changes nothing - which is why this
             // is a real confirmation now and not the acknowledgement it used to be. The counts come
             // from the same filter that will run, so what it says cannot disagree with what happens.
+            val preview = currentStep.preview
+            val summary = if (currentStep.keepPumpSettings && preview.pumpSkipped > 0)
+                stringResource(CoreUiStrings.import_apply_message_pump_kept, preview.changed, preview.pumpSkipped)
+            else stringResource(CoreUiStrings.import_apply_message, preview.changed)
+            val missingPump = if (currentStep.keepPumpSettings && preview.pumpMissingLocally > 0)
+                stringResource(app.aaps.ui.UiStrings.apex9_import_missing_pump, preview.pumpMissingLocally) else null
+            val invalidMarks = if (preview.unreadable.any {
+                    it == app.aaps.core.keys.UnitDoubleKey.OverviewLowMark.key || it == app.aaps.core.keys.UnitDoubleKey.OverviewHighMark.key
+                }) stringResource(app.aaps.ui.UiStrings.apex9_import_marks_unchanged) else null
             OkCancelDialog(
                 title = stringResource(CoreUiStrings.import_apply_title),
-                message = if (currentStep.keepPumpSettings && currentStep.preview.pumpSkipped > 0)
-                    stringResource(
-                        CoreUiStrings.import_apply_message_pump_kept,
-                        currentStep.preview.changed,
-                        currentStep.preview.pumpSkipped
-                    )
-                else stringResource(CoreUiStrings.import_apply_message, currentStep.preview.changed),
+                message = listOfNotNull(summary, missingPump, invalidMarks).joinToString("\n\n"),
                 onConfirm = { viewModel.onApplyConfirmed() },
                 onDismiss = { viewModel.cancelImport(); onClose() }
             )

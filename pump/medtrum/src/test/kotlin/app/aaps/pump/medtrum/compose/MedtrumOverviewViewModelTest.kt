@@ -1,6 +1,5 @@
 package app.aaps.pump.medtrum.compose
 
-import android.content.Context
 import app.aaps.core.interfaces.insulin.ConcentrationHelper
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.UserEntryLogger
@@ -56,7 +55,6 @@ internal class MedtrumOverviewViewModelTest {
     @Mock private lateinit var ch: ConcentrationHelper
     @Mock private lateinit var preferences: Preferences
     @Mock private lateinit var uel: UserEntryLogger
-    @Mock private lateinit var context: Context
 
     private val medtrumPlugin: MedtrumPlugin = mock()
     private val medtrumPump: MedtrumPump = mock()
@@ -123,7 +121,7 @@ internal class MedtrumOverviewViewModelTest {
 
     private fun createViewModel() = MedtrumOverviewViewModel(
         aapsLogger, rh, profileFunction, commandQueue, rxBus, dateUtil,
-        medtrumPlugin, medtrumPump, ch, preferences, uel, context
+        medtrumPlugin, medtrumPump, ch, preferences, uel
     )
 
     @Test

@@ -37,6 +37,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -132,6 +133,7 @@ fun WizardDialogScreen(
     onNavigateBack: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val submission by viewModel.submission.collectAsStateWithLifecycle()
 
     // Observe side effects
     LaunchedEffect(Unit) {
@@ -143,7 +145,6 @@ fun WizardDialogScreen(
     }
 
     // Dialog states (rememberSaveable to survive rotation)
-    var showConfirmation by rememberSaveable { mutableStateOf(false) }
     var showNoAction by rememberSaveable { mutableStateOf(false) }
     var showRecordOnly by rememberSaveable { mutableStateOf(false) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
@@ -160,12 +161,14 @@ fun WizardDialogScreen(
     }
 
     // --- Confirmation flow ---
-    if (showConfirmation) {
-        showConfirmation = false
+    // A user action must never be relaunched by composition or by restoring a screen.
+    fun requestConfirmation() {
+        val latest = viewModel.uiState.value
+        if (submission != null || !latest.hasResult || !latest.okVisible || latest.waitsForSmb) return
         when {
             !viewModel.hasAction()   -> showNoAction = true
             // Master can't deliver → log the wizard calc locally (record-only). Master-only; a client always delivers.
-            uiState.forcedRecordOnly -> showRecordOnly = true
+            latest.forcedRecordOnly  -> showRecordOnly = true
             // Deliver role-transparently: the master recomputes, caps + authors the confirmation and shows it on the
             // single app-level dialog (both roles); the advisor fork is decided from the master's prepared result.
             // The wizard stays open behind the confirmation — it closes only after the user confirms (via the
@@ -219,7 +222,8 @@ fun WizardDialogScreen(
         onAlarmToggle = viewModel::toggleAlarm,
         onCalculationExpandToggle = viewModel::toggleCalculationExpanded,
         onNavigateBack = onNavigateBack,
-        onConfirmClick = { showConfirmation = true },
+        onConfirmClick = ::requestConfirmation,
+        submitting = submission != null,
         onSettingsClick = { showSettings = true }
     )
 }
@@ -248,7 +252,8 @@ internal fun WizardDialogContent(
     onCalculationExpandToggle: () -> Unit,
     onNavigateBack: () -> Unit,
     onConfirmClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    submitting: Boolean = false
 ) {
     val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
@@ -297,7 +302,7 @@ internal fun WizardDialogContent(
                     focusManager.clearFocus()
                     onConfirmClick()
                 },
-                enabled = uiState.okVisible && !uiState.waitsForSmb,
+                enabled = uiState.okVisible && !uiState.waitsForSmb && !submitting,
                 modifier = Modifier
                     .fillMaxWidth()
                     .bottomBarSafeArea()
@@ -690,6 +695,10 @@ internal fun WizardDialogContent(
                             onAddCarbs = onAddCarbs
                         )
 
+                        app.aaps.ui.compose.foodManagement.PortionButton(uiState.carbs, uiState.maxCarbs) { draft ->
+                            onCarbsChange(draft.grams.toDouble())
+                        }
+
                         // Carbs type selector
                         Row(
                             modifier = Modifier
@@ -754,6 +763,19 @@ internal fun WizardDialogContent(
                                     )
                                 }
                             }
+                        }
+                        if (uiState.carbs > 0 && uiState.carbsType != CarbsType.BREAD) {
+                            // Show the exact, independently rounded entries even while recalculation is pending.
+                            val immediate = uiState.carbsType.carbsNow(uiState.carbs)
+                            val extended = uiState.carbsType.eCarbs(uiState.carbs)
+                            val total = immediate + extended
+                            Text(
+                                text = stringResource(UiStrings.apex9_meal_split, immediate, extended, total, uiState.carbs),
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (total != uiState.carbs) FontWeight.SemiBold else FontWeight.Normal
+                            )
                         }
                     }
 

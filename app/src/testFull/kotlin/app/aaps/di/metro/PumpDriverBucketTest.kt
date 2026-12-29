@@ -4,6 +4,8 @@ import app.aaps.core.interfaces.di.PumpDriver
 import app.aaps.shared.tests.aapsClassesOnClasspath
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
 import org.mockito.Mockito.mockingDetails
 import dev.zacsweers.metro.IntKey as MetroIntKey
 
@@ -26,6 +28,8 @@ import dev.zacsweers.metro.IntKey as MetroIntKey
  */
 class PumpDriverBucketTest {
 
+    @TempDir lateinit var privateDirectory: File
+
     /** Keys declared by the drivers compiled into THIS build, read from their own annotations. */
     private fun declaredDriverKeys(): Set<Int> =
         aapsClassesOnClasspath(listOf(AppRootGraph::class.java))
@@ -44,7 +48,7 @@ class PumpDriverBucketTest {
         val declared = declaredDriverKeys()
         check(declared.isNotEmpty()) { "Found no @PumpDriver classes on the classpath - the scan broke" }
 
-        assertThat(testRoot().contributedPumpDriverPlugins.keys).isEqualTo(declared)
+        assertThat(testRoot(privateDirectory).contributedPumpDriverPlugins.keys).isEqualTo(declared)
     }
 
     /**
@@ -55,7 +59,7 @@ class PumpDriverBucketTest {
      */
     @Test
     fun `every pump driver is filed under its own declared key`() {
-        val misfiled = testRoot().contributedPumpDriverPlugins
+        val misfiled = testRoot(privateDirectory).contributedPumpDriverPlugins
             .filter { (key, plugin) -> plugin::class.java.getAnnotation(MetroIntKey::class.java)?.value != key }
             .map { (key, plugin) -> "${plugin::class.java.simpleName} is filed under $key" }
 
@@ -70,7 +74,7 @@ class PumpDriverBucketTest {
      */
     @Test
     fun `each pump driver is a single instance`() {
-        val root = testRoot()
+        val root = testRoot(privateDirectory)
         val first = root.contributedPumpDriverPlugins
         val second = root.contributedPumpDriverPlugins
 
@@ -88,7 +92,7 @@ class PumpDriverBucketTest {
      */
     @Test
     fun `every pump driver is Metro owned`() {
-        val drivers = testRoot().contributedPumpDriverPlugins
+        val drivers = testRoot(privateDirectory).contributedPumpDriverPlugins
 
         val handedOver = drivers.filterValues { mockingDetails(it).isMock }.keys
         assertThat(handedOver).isEmpty()
@@ -99,7 +103,7 @@ class PumpDriverBucketTest {
         // Where a wrong qualifier would put them. `:app` merges the every-build bucket unconditionally,
         // so a driver landing there would appear in a follower that has no pump at all - and nothing
         // would report it.
-        val root = testRoot()
+        val root = testRoot(privateDirectory)
 
         assertThat(root.contributedPlugins.keys).containsNoneIn(root.contributedPumpDriverPlugins.keys)
     }

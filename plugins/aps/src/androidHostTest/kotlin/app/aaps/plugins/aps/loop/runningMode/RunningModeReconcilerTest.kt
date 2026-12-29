@@ -141,6 +141,51 @@ class RunningModeReconcilerTest : TestBaseWithProfile() {
         verify(commandQueue, never()).cancelExtended()
     }
 
+    @Test
+    fun `a held import alerts on missing coverage and the next check uses only the remaining time`() = runTest {
+        stubZeroDeliveryPump()
+        val start = now
+        val active = temporaryMode(RM.Mode.DISCONNECTED_PUMP, timestamp = start, durationMs = T.mins(70).msecs())
+        whenever(persistenceLayer.getRunningModeActiveAt(anyLong())).thenReturn(active)
+        whenever(processedTbrEbData.getTempBasalIncludingConvertedExtended(anyLong())).thenReturn(null)
+        whenever(commandQueue.isHeld()).thenReturn(true)
+        reconciler.start()
+        checkAt(start + T.mins(10).msecs())
+        verifyAlarmPosted(count = 1)
+        verify(commandQueue, never()).tempBasalAbsolute(anyDouble(), anyInt(), anyBoolean(), anyOrNull(), anyOrNull())
+        verify(commandQueue, never()).cancelExtended()
+
+        whenever(commandQueue.isHeld()).thenReturn(false)
+        whenever(commandQueue.tempBasalAbsolute(anyDouble(), anyInt(), anyBoolean(), anyOrNull(), anyOrNull()))
+            .thenReturn(pumpEnactResultProvider().success(true))
+        val released = start + T.mins(12).msecs()
+        checkAt(released)
+        // 58 minutes left rounds up to one 60 minute step. Replaying all 70 would request two.
+        verify(commandQueue).tempBasalAbsolute(eq(0.0), eq(60), eq(true), any(), eq(PumpSync.TemporaryBasalType.EMULATED_PUMP_SUSPEND))
+        // A queue result alone is not evidence that the pump is covered.
+        verify(notificationManager, never()).dismiss(NotificationId.ZERO_DELIVERY_NOT_SET)
+        whenever(processedTbrEbData.getTempBasalIncludingConvertedExtended(anyLong())).thenReturn(zeroTbr(released, 60))
+        checkAt(start + T.mins(13).msecs())
+        verify(notificationManager).dismiss(NotificationId.ZERO_DELIVERY_NOT_SET)
+        verify(commandQueue, times(1)).tempBasalAbsolute(anyDouble(), anyInt(), anyBoolean(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `release of a held queue does not replay a mode that ended during import`() = runTest {
+        stubZeroDeliveryPump()
+        whenever(commandQueue.isHeld()).thenReturn(true)
+        val held = temporaryMode(RM.Mode.DISCONNECTED_PUMP, timestamp = now, durationMs = T.mins(30).msecs())
+        whenever(persistenceLayer.getRunningModeActiveAt(anyLong())).thenReturn(held)
+        whenever(processedTbrEbData.getTempBasalIncludingConvertedExtended(anyLong())).thenReturn(null)
+        reconciler.start()
+        whenever(commandQueue.isHeld()).thenReturn(false)
+        whenever(persistenceLayer.getRunningModeActiveAt(anyLong())).thenReturn(workingMode(RM.Mode.CLOSED_LOOP))
+        checkAt(now + T.mins(31).msecs())
+        verify(commandQueue, never()).tempBasalAbsolute(anyDouble(), anyInt(), anyBoolean(), anyOrNull(), anyOrNull())
+        verify(commandQueue, never()).cancelExtended()
+        verifyAlarmPosted(count = 0)
+    }
+
     // --- Startup idempotency ---
 
     @Test

@@ -154,6 +154,7 @@
     <string name="diagnostic_bolus_state">Bolus reconciliation</string>
     <string name="diagnostic_bolus_operation">Operation UUID</string>
     <string name="diagnostic_bolus_requested">Requested</string>
+    <string name="diagnostic_requested_steps">%1$.3f U / %2$d</string>
     <string name="diagnostic_bolus_live">Live completed</string>
     <string name="diagnostic_bolus_history">Persistent history</string>
     <string name="diagnostic_bolus_age">Operation age</string>

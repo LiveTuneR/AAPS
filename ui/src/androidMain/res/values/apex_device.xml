@@ -18,8 +18,14 @@
     <string name="apex_device_consumption">Usage since change</string>
     <string name="apex_device_charge">Battery</string>
     <string name="apex_device_fill_age">Insulin age</string>
-    <string name="apex_device_sync">Sync</string>
+    <string name="apex_device_sync">Pump data</string>
+    <string name="apex_device_checking">Checking</string>
+    <string name="apex_device_backoff">Retry pending</string>
+    <string name="apex_device_incompatible">Incompatible</string>
+    <string name="apex_device_stopped">Driver stopped</string>
     <string name="apex_device_loop">Loop</string>
+    <string name="apex_command_waiting">Pump command in progress · %1$s</string>
+    <string name="apex_loop_delayed">Glucose is current. No new loop result for over 11 minutes.</string>
     <string name="apex_device_profile">Profile</string>
     <string name="apex_device_smb">SMB</string>
     <string name="apex_device_status">Status</string>

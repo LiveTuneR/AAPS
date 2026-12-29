@@ -32,6 +32,7 @@ import app.aaps.core.keys.BooleanNonKey
 import app.aaps.core.keys.StringNonKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.ui.CoreUiStrings
+import app.aaps.ui.UiStrings
 import app.aaps.core.ui.clientcontrol.failText
 import app.aaps.core.ui.compose.ScreenMode
 import app.aaps.core.ui.compose.navigation.icon
@@ -58,7 +59,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -89,16 +89,6 @@ class TempTargetManagementViewModel(
 
     val units: GlucoseUnit
         get() = profileFunction.getUnits()
-
-    /**
-     * Round value for user display - 0.1 for mmol/L, 1.0 for mg/dL
-     */
-    private fun roundForDisplay(value: Double, units: GlucoseUnit): Double {
-        return when (units) {
-            GlucoseUnit.MMOL -> (value * 10).roundToInt() / 10.0
-            GlucoseUnit.MGDL -> value.roundToInt().toDouble()
-        }
-    }
 
     private val _uiState = MutableStateFlow(TempTargetManagementUiState())
     val uiState: StateFlow<TempTargetManagementUiState> = _uiState.asStateFlow()
@@ -182,7 +172,7 @@ class TempTargetManagementViewModel(
                 val initialDurationMs = activeTT?.takeIf { it.hasEnd }?.duration ?: initialPreset?.duration ?: (60L * 60L * 1000L)
 
                 // Convert target from mg/dL (storage) to user units (display) with proper rounding
-                val targetInUserUnits = roundForDisplay(profileUtil.fromMgdlToUnits(initialTargetMgdl, units), units)
+                val targetInUserUnits = profileUtil.targetInUnitsForDisplay(initialTargetMgdl, units)
 
                 _uiState.update {
                     it.copy(
@@ -232,12 +222,32 @@ class TempTargetManagementViewModel(
                     }.takeIf { it >= 0 }
                 }
 
-                _uiState.update {
-                    it.copy(
+                _uiState.update { old ->
+                    val fresh = old.copy(
                         activeTT = activeTT,
                         activePresetIndex = activePresetIndex,
                         presets = presets,
                         showNotesField = showNotes
+                    )
+                    val ended = old.activeTT ?: return@update fresh
+                    if (activeTT != null || !ended.hasEnd || now < ended.end) return@update fresh
+                    // A standalone target disappears from page zero. Retain the selected card
+                    // by id, so removing that page doesn't select the next preset by accident.
+                    val selected = old.selectedPreset
+                    val index = presets.indexOfFirst { it.id == selected?.id }.coerceAtLeast(0)
+                    val position = fresh.copy(currentCardIndex = index)
+                    val mirrored = if (old.activePresetIndex == null) selected == null
+                    else old.presets.getOrNull(old.activePresetIndex)?.id == selected?.id
+                    if (!mirrored || old.editorDuration != ended.duration ||
+                        old.editorTarget != profileUtil.targetInUnitsForDisplay(ended.lowTarget, units) ||
+                        old.editorName != selected?.name.orEmpty()
+                    ) return@update position
+                    val preset = presets.getOrNull(index) ?: return@update position
+                    position.copy(
+                        selectedPreset = preset, editorName = preset.name.orEmpty(),
+                        editorTarget = profileUtil.targetInUnitsForDisplay(preset.targetValue, units),
+                        editorDuration = preset.duration,
+                        eventTime = if (old.eventTimeChanged) old.eventTime else now
                     )
                 }
             } catch (e: Exception) {
@@ -435,7 +445,7 @@ class TempTargetManagementViewModel(
         val isActive = activeTT != null && index == uiState.value.activePresetIndex
         val targetMgdl = if (isActive) activeTT.lowTarget else preset?.targetValue ?: 100.0
         val durationMs = activeTT?.takeIf { isActive && it.hasEnd }?.duration ?: preset?.duration ?: (60L * 60L * 1000L)
-        val targetInUserUnits = roundForDisplay(profileUtil.fromMgdlToUnits(targetMgdl, units), units)
+        val targetInUserUnits = profileUtil.targetInUnitsForDisplay(targetMgdl, units)
 
         _uiState.update {
             it.copy(
@@ -458,7 +468,7 @@ class TempTargetManagementViewModel(
     fun selectActiveTT() {
         val tt = uiState.value.activeTT ?: return
         if (uiState.value.selectedPreset == null) return // already on active card
-        val targetInUserUnits = roundForDisplay(profileUtil.fromMgdlToUnits(tt.lowTarget, units), units)
+        val targetInUserUnits = profileUtil.targetInUnitsForDisplay(tt.lowTarget, units)
         _uiState.update {
             it.copy(
                 selectedPreset = null,
@@ -614,7 +624,7 @@ class TempTargetManagementViewModel(
      * stored value the same way instead, and compare in display units.
      */
     private fun editorTargetDiffers(storedMgdl: Double, editorTarget: Double): Boolean {
-        val storedForDisplay = roundForDisplay(profileUtil.fromMgdlToUnits(storedMgdl, units), units)
+        val storedForDisplay = profileUtil.targetInUnitsForDisplay(storedMgdl, units)
         return abs(editorTarget - storedForDisplay) > DISPLAY_TARGET_EPSILON
     }
 
@@ -668,7 +678,7 @@ class TempTargetManagementViewModel(
 
                 // Update presets list, selected preset, and editor fields with default values
                 val reselectedPreset = updatedPresets.find { it.id == selectedPreset.id }
-                val targetInUserUnits = roundForDisplay(profileUtil.fromMgdlToUnits(defaultTargetMgdl, units), units)
+                val targetInUserUnits = profileUtil.targetInUnitsForDisplay(defaultTargetMgdl, units)
 
                 _uiState.update {
                     it.copy(
@@ -746,6 +756,12 @@ class TempTargetManagementViewModel(
      */
     fun activateWithEditorValues(onSuccess: () -> Unit) {
         val currentState = uiState.value
+        // The expiry tick may be queued behind a tap. Do not prepare the expired values.
+        if (currentState.activeTT?.let { it.hasEnd && it.end <= dateUtil.now() } == true) {
+            refreshData()
+            rxBus.send(EventShowSnackbar(rh.gs(UiStrings.apex9_target_expired), EventShowSnackbar.Type.Info))
+            return
+        }
         val timestamp = if (currentState.eventTimeChanged) currentState.eventTime else dateUtil.now()
         // Convert target from user units (display) to mg/dL (database storage)
         val targetMgdl = profileUtil.convertToMgdl(currentState.editorTarget, units)

@@ -1,0 +1,12 @@
+<resources>
+    <string name="apex_refill_choice">Use the pump refill journal</string>
+    <string name="apex_refill_summary">Read reservoir and cannula changes from Apex instead of estimating from level changes. Optional for protocols 4.10–4.12. Confirm times on the pump.</string>
+    <string name="apex_refill_title">Refill journal</string>
+    <string name="apex_refill_tubing">Reservoir and tubing</string>
+    <string name="apex_refill_cannula">Cannula</string>
+    <string name="apex_refill_retry">Incomplete reply or uncertain time. Waiting for the next update.</string>
+    <string name="apex_refill_wait">Waiting for the first complete reading</string>
+    <string name="apex_refill_skipped">Check recorded events. Some pump entries were not imported.</string>
+    <string name="apex_refill_empty">The pump returned an empty journal</string>
+    <string name="apex_refill_note">Apex refill journal · priming %1$.3f U</string>
+</resources>

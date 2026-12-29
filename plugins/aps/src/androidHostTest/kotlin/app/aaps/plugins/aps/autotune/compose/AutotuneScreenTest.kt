@@ -2,6 +2,8 @@ package app.aaps.plugins.aps.autotune.compose
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import app.aaps.core.interfaces.InterfacesStringIds
@@ -89,6 +91,18 @@ class AutotuneScreenTest {
         render(AutotuneUiState())
 
         compose.onNodeWithText(lastRunLabel).assertIsDisplayed()
+    }
+
+    @Test
+    fun runRemainsVisibleButDisabledWithoutAUsableProfile() {
+        render(AutotuneUiState(showCheckInput = true, canRun = false))
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.autotune_run)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun runIsEnabledWithAUsableInput() {
+        render(AutotuneUiState(showCheckInput = true, canRun = true))
+        compose.onNodeWithText(RuntimeEnvironment.getApplication().getString(R.string.autotune_run)).assertIsEnabled()
     }
 
     @Test

@@ -36,6 +36,9 @@ internal class CarbReviewTest {
         assertThat(row.matches(ReviewFilter.REPEAT, MealTag.UNKNOWN)).isTrue()
         assertThat(row.matches(ReviewFilter.WITHOUT_FOOD, MealTag.UNKNOWN)).isFalse()
         assertThat(row.matches(ReviewFilter.WITHOUT_FOOD, MealTag.WITHOUT_FOOD)).isTrue()
+        assertThat(row.matches(ReviewFilter.LOW_TREATMENT, MealTag.LOW_TREATMENT)).isTrue()
+        assertThat(row.matches(ReviewFilter.WITHOUT_FOOD, MealTag.LOW_TREATMENT)).isFalse()
+        assertThat(row.matches(ReviewFilter.WITH_FOOD, MealTag.LOW_TREATMENT)).isFalse()
         assertThat(row.matches(ReviewFilter.GAPS, MealTag.UNKNOWN)).isTrue()
         assertThat(row.trace.map { it.offsetMs }).containsExactly(60_000L, 120_000L, 12_000_000L).inOrder()
     }
@@ -96,6 +99,37 @@ internal class CarbReviewTest {
     }
 
     @Test
+    fun `extended entries keep their start and duration separate from the primary entry`() {
+        val now = at(300)
+        val inputs = listOf(
+            carbs(0), carbs(60).copy(duration = 180 * 60_000L), carbs(18),
+            carbs(90).copy(duration = 20 * 60_000L), carbs(241).copy(duration = 20 * 60_000L)
+        )
+        val boluses = listOf(dose(60, BS.Type.SMB), dose(59, BS.Type.SMB), dose(31, BS.Type.SMB), dose(-1, BS.Type.SMB))
+        val readings = listOf(bg(10), bg(119).copy(id = -1), bg(120).copy(value = 199.0), bg(241))
+        val entries = carbReview(now, inputs, boluses, readings).events
+        val row = entries.last()
+        assertThat(row.laterExtended.map { it.at }).containsExactly(at(60), at(90)).inOrder()
+        assertThat(row.laterExtended.first().durationMs).isEqualTo(180 * 60_000L)
+        assertThat(row.grams).isEqualTo(32.5)
+        assertThat(row.firstSmbAt).isEqualTo(at(31))
+        assertThat(row.smbCount).isEqualTo(3)
+        assertThat(row.firstHourSmbCount).isEqualTo(2)
+        assertThat(row.observedPeak).isEqualTo(ReviewPoint(119 * 60_000L, 199.0, true))
+        assertThat(entries.first().observedPeak?.offsetMs).isEqualTo(0)
+    }
+
+    @Test
+    fun `future extended records and nonfinite entries are not past observations`() {
+        // The constructor validates the initial value. Simulate a bad later update to this mutable row.
+        val records = listOf(carbs(0), carbs(15).copy(duration = 60_000L), carbs(1).apply { amount = Double.NaN })
+        val row = carbReview(at(10), records, listOf(dose(5, BS.Type.SMB).copy(amount = Double.POSITIVE_INFINITY)), emptyList()).events.single()
+        assertThat(row.laterExtended).isEmpty()
+        assertThat(row.firstSmbAt).isNull()
+        assertThat(row.observedPeak).isNull()
+    }
+
+    @Test
     fun `export uses stable units and excludes identity personal notes and invented samples`() {
         val record = carbs(0).copy(id = 123, notes = "example-sensitive")
         val key = requireNotNull(reviewKey(record))
@@ -106,6 +140,8 @@ internal class CarbReviewTest {
         val fields = csv.lineSequence().drop(1).first().split(',')
         assertThat(fields).hasSize(19)
         assertThat(fields[2]).isEqualTo("WITHOUT_FOOD")
+        val low = mealCsv(data.events, mapOf(key to MealTag.LOW_TREATMENT))
+        assertThat(low.lineSequence().drop(1).first().split(',')[2]).isEqualTo("LOW_TREATMENT")
         assertThat(fields.drop(9)).containsExactly("80.0", "AAPS", "140.0", "LUMI_ARCHIVE", "", "", "", "", "", "").inOrder()
     }
 }

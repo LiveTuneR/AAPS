@@ -22,13 +22,13 @@ import app.aaps.core.interfaces.plugin.EnforcedState
 import app.aaps.core.interfaces.plugin.PluginBase
 import app.aaps.core.interfaces.plugin.PluginBaseWithPreferences
 import app.aaps.core.interfaces.plugin.PluginDescription
-import app.aaps.core.interfaces.profile.Profile
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.profile.ProfileRepository
 import app.aaps.core.interfaces.profile.ProfileStore
 import app.aaps.core.interfaces.profile.ProfileUtil
 import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.rx.bus.RxBus
+import app.aaps.core.interfaces.scenes.ActiveSceneSync
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.MidnightTime
 import app.aaps.core.keys.BooleanKey
@@ -100,7 +100,8 @@ class AutotunePlugin(
     private val loop: Loop,
     private val profileStoreProvider: () -> ProfileStore,
     private val atProfileProvider: () -> ATProfile,
-    notificationManager: NotificationManager
+    notificationManager: NotificationManager,
+    private val activeSceneSync: ActiveSceneSync
 ) : PluginBaseWithPreferences(
     pluginDescription = PluginDescription()
         .mainType(PluginType.GENERAL)
@@ -144,18 +145,32 @@ class AutotunePlugin(
     @Volatile lateinit var pumpProfile: ATProfile
     @Volatile var tunedProfile: ATProfile? = null
     private var preppedGlucose: PreppedGlucose? = null
-    private lateinit var profile: Profile
     val days = WeekDay()
     val autotuneStartHour: Int = 4
 
 
+    private val runLock = kotlinx.coroutines.sync.Mutex()
+
     override suspend fun aapsAutotune(daysBack: Int, autoSwitch: Boolean, profileToTune: String, weekDays: BooleanArray?) {
-        lastRunSuccess = false
-        if (calculationRunning) {
-            aapsLogger.debug(LTag.AUTOMATION, "Autotune run detected, Autotune Run Cancelled")
+        if (!runLock.tryLock()) {
+            aapsLogger.debug(LTag.AUTOMATION, "Autotune already running")
             return
         }
-        calculationRunning = true
+        if (calculationRunning) {
+            runLock.unlock()
+            return
+        }
+        try {
+            calculationRunning = true
+            lastRunSuccess = false
+            runAutotune(daysBack, autoSwitch, profileToTune, weekDays)
+        } finally {
+            calculationRunning = false
+            runLock.unlock()
+        }
+    }
+
+    private suspend fun runAutotune(daysBack: Int, autoSwitch: Boolean, profileToTune: String, weekDays: BooleanArray?) {
         weekDays?.let {
             for (i in weekDays.indices)
                 days.weekdays[i] = weekDays[i]
@@ -172,27 +187,23 @@ class AutotunePlugin(
         updateButtonVisibility = UPDATE_BUTTON_HIDDEN
         var logResult = ""
         result = ""
-        if (profileFunction.getProfile() == null) {
+        val currentProfile = profileFunction.getProfile()
+        if (currentProfile == null) {
             result = rh.gs(CoreUiStrings.profileswitch_ismissing)
             rxBus.send(EventAutotuneUpdateGui())
-            calculationRunning = false
             return
         }
         val detailedLog = preferences.get(BooleanKey.AutotuneAdditionalLog)
-        calculationRunning = true
         lastNbDays = "" + daysBack
         lastRun = dateUtil.now()
         val profileStore = profileRepository.profile.value
         if (profileStore == null) {
             result = rh.gs(CoreUiStrings.profileswitch_ismissing)
             rxBus.send(EventAutotuneUpdateGui())
-            calculationRunning = false
             return
         }
         selectedProfile = profileToTune.ifEmpty { profileFunction.getProfileName() }
-        profileFunction.getProfile()?.let { currentProfile ->
-            profile = profileStore.getSpecificProfile(profileToTune)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile
-        }
+        val profile = profileStore.getSpecificProfile(profileToTune)?.let { ProfileSealed.Pure(value = it, activePlugin = null) } ?: currentProfile
         // The curve to tune against belongs to the profile being tuned, not to whatever sits first in the insulin
         // catalogue — the run reconstructs IOB over that profile's history, so its peak/DIA/concentration are the
         // only correct inputs. A profile taken from the store is a ProfileSealed.Pure and carries no insulin of its
@@ -201,10 +212,18 @@ class AutotunePlugin(
         val profileICfg = profile.iCfg ?: profileFunction.getRunningOrRequestedICfg() ?: run {
             result = rh.gs(CoreUiStrings.profile_switch_no_insulin)
             rxBus.send(EventAutotuneUpdateGui())
-            calculationRunning = false
             return
         }
         val iCfg = ICfg("PumpInsulin", profileICfg.peak, profileICfg.dia, profileICfg.concentration)
+
+        // The automation entry point does not pass through the screen's validity check.
+        // Reject the same invalid inputs before deleting the previous run or preparing data.
+        val input = atProfileProvider().with(profile, iCfg)
+        if (!input.isValid) {
+            result = rh.gs(ApsStrings.autotune_profile_invalid)
+            rxBus.send(EventAutotuneUpdateGui())
+            return
+        }
 
         log("Start Autotune with $daysBack days back")
         autotuneFS.createAutotuneFolder()                           //create autotune subfolder for autotune files if not exists
@@ -217,15 +236,12 @@ class AutotunePlugin(
         tunedProfile = atProfileProvider().with(profile, iCfg).also {
             it.profileName = rh.gs(ApsStrings.autotune_tunedprofile_name)
         }
-        pumpProfile = atProfileProvider().with(profile, iCfg).also {
-            it.profileName = selectedProfile
-        }
+        pumpProfile = input.also { it.profileName = selectedProfile }
         autotuneFS.exportPumpProfile(pumpProfile)
 
         if (calcDays == 0) {
             result = rh.gs(ApsStrings.autotune_error_more_days)
             log(result)
-            calculationRunning = false
             tunedProfile = null
             autotuneFS.exportResult(result)
             autotuneFS.exportLogAndZip(lastRun)
@@ -248,7 +264,6 @@ class AutotunePlugin(
                         autotuneFS.exportResult(result)
                         autotuneFS.exportLogAndZip(lastRun)
                         rxBus.send(EventAutotuneUpdateGui())
-                        calculationRunning = false
                         return
                     }
                     autotuneFS.exportEntries(autotuneIob)               //<=> ns-entries.yyyymmdd.json files exported for results compare with oref0 autotune on virtual machine
@@ -257,7 +272,7 @@ class AutotunePlugin(
                     // No prepared data (no glucose values that day): the run ends with an error below, as for a day with no treatments.
                     preppedGlucose?.let { preppedGlucose ->
                         autotuneFS.exportPreppedGlucose(preppedGlucose)
-                        tunedProfile = autotuneCore.tuneAllTheThings(preppedGlucose, it, pumpProfile).also { tunedProfile ->
+                        tunedProfile = autotuneCore.tuneAllTheThings(preppedGlucose, it, pumpProfile)?.also { tunedProfile ->
                             autotuneFS.exportTunedProfile(tunedProfile)   //<=> newprofile.yyyymmdd.json files exported for results compare with oref0 autotune on virtual machine
                             if (currentCalcDay < calcDays) {
                                 log("Partial result for day ${i + 1}".trimIndent())
@@ -280,7 +295,6 @@ class AutotunePlugin(
                     autotuneFS.exportResult(result)
                     autotuneFS.exportLogAndZip(lastRun)
                     rxBus.send(EventAutotuneUpdateGui())
-                    calculationRunning = false
                     return
                 }
             }
@@ -308,7 +322,13 @@ class AutotunePlugin(
                 // applies from now on, so "in force now" is the right value even though the tuning covers past days.
                 // Unattended auto-switch, so with nothing in force there is nobody to ask: skip rather than substitute.
                 val iCfg = profileFunction.getRunningOrRequestedICfg()
-                if (iCfg == null) {
+                val sceneRefusal = sceneRefusal()
+                if (sceneRefusal != null) {
+                    // Stored, not switched to: like the skipped switch below, the button stays and says why
+                    log("Profile Switch skipped: $sceneRefusal")
+                    result = sceneRefusal
+                    updateButtonVisibility = UPDATE_BUTTON_SHOWN
+                } else if (iCfg == null) {
                     // Skipping the switch means the tuned profile was never applied, so undo the GONE above and
                     // say why — otherwise the user is left with no switch, no button and no explanation.
                     log("Profile Switch skipped, no insulin in use")
@@ -346,12 +366,10 @@ class AutotunePlugin(
             saveLastRun()
             lastRunSuccess = true
             rxBus.send(EventAutotuneUpdateGui())
-            calculationRunning = false
             return
         }
         result = rh.gs(ApsStrings.autotune_error)
         rxBus.send(EventAutotuneUpdateGui())
-        calculationRunning = false
         return
     }
 
@@ -429,6 +447,15 @@ class AutotunePlugin(
         }
         return OrgJsonText.render(jsonSettings, 4).replace("\\/", "/")
     }
+
+    /**
+     * Why the tuned profile cannot be switched to now, or null. A running scene owns the profile until it ends, as
+     * for every other profile switch (`MasterActionExecutorImpl.prepareBatch`). Autotune switches to the profile it
+     * built itself, not one the executor finds by name, so it asks here, with the same words.
+     */
+    fun sceneRefusal(): String? =
+        activeSceneSync.getActiveState()?.takeIf { it.isRunning(dateUtil.now()) }
+            ?.let { rh.gs(CoreUiStrings.scene_running_refuses_change, it.scene.name) }
 
     suspend fun updateProfile(newProfile: ATProfile?) {
         if (newProfile == null) return

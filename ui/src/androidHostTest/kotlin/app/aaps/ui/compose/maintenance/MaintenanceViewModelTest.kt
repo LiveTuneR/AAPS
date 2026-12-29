@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test
 import org.mockito.Mock
 import org.mockito.MockitoAnnotations
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -174,12 +175,29 @@ internal class MaintenanceViewModelTest {
     fun `resetDatabases says so on screen when the platform cannot clear them`() = runBlocking {
         // Desktop still answers this way, and iOS did until the tables were cleared with SQL.
         runEagerly()
+        whenever(iobCobCalculator.withIdleForDatabaseReset(any())) doSuspendableAnswer {
+            it.getArgument<suspend () -> Unit>(0).invoke()
+            true
+        }
         whenever(persistenceLayer.clearDatabases()).thenAnswer { throw UnsupportedOperationException("no clearAllTables") }
         val event = expectEvent()
 
         sut.resetDatabases()
 
         assertThat(event.await()).isEqualTo(MaintenanceEvent.Error("This function is not ready on this platform yet"))
+        verify(iobCobCalculator).forgetClearedDatabase()
+        verify(overviewDataCache).reset()
+    }
+
+    @Test
+    fun databaseResetAbortsWhenCalculationRemainsBusy() = runBlocking {
+        runEagerly()
+        whenever(iobCobCalculator.withIdleForDatabaseReset(any())).thenReturn(false)
+        val event = expectEvent()
+        sut.resetDatabases()
+        assertThat(event.await()).isEqualTo(MaintenanceEvent.Error("Database reset cancelled. A calculation or another reset is still running."))
+        verify(persistenceLayer, never()).clearDatabases()
+        verify(iobCobCalculator, never()).forgetClearedDatabase()
     }
 
     @Test

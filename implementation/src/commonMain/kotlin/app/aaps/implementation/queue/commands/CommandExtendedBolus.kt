@@ -21,7 +21,8 @@ class CommandExtendedBolus(
 
     override suspend fun execute(): PumpEnactResult =
         activePlugin.activePump.setExtendedBolus(insulin, durationInMinutes).also {
-            aapsLogger.debug(LTag.PUMPQUEUE, "Result rate: $insulin durationInMinutes: $durationInMinutes success: ${it.success} enacted: ${it.enacted}")
+            aapsLogger.debug(LTag.PUMPQUEUE, "Extended bolus request=$insulin minutes=$durationInMinutes " +
+                "reportedBolus=${it.bolusDelivered} minutes=${it.duration} success=${it.success} enacted=${it.enacted}")
         }
 
     override fun status(): String = rh.gs(CoreUiStrings.extended_bolus_u_min, insulin, durationInMinutes)

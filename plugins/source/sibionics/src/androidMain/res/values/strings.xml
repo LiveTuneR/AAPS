@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sibionics">Sibionics (native)</string>
+    <string name="description_source_sibionics">Direct BLE connection to Sibionics transmitters. Linear Calibration in AAPS is the recommended user calibration path; the stock sensor algorithm is used by default. Do not enable a calibrated sensor algorithm at the same time as linear calibration - the corrections would stack.</string>
+    <string name="sibionics_sensor_error">Sibionics sensor error</string>
+    <string name="sibionics_sensor_expired">Sibionics sensor expired</string>
+    <string name="sibionics_signal_lost">Sibionics signal lost</string>
+    <string name="sibionics_duplicate_source">Sibionics is streaming while an Si App source is also enabled. This can insert the same reading twice. Disable one of the two sources.</string>
+    <string name="sibionics_qr_payload">Sensor code or serial</string>
+    <string name="sibionics_ble_address">Transmitter BLE address</string>
+    <string name="sibionics_variant">Sensor type</string>
+    <string name="sibionics_variant_eu">Sibionics GS1 EU</string>
+    <string name="sibionics_variant_hematonix">Hematonix</string>
+    <string name="sibionics_variant_chinese">Sibionics GS1 CN</string>
+    <string name="sibionics_variant_sibionics2">Sibionics 2</string>
+    <string name="sibionics_variant_gs3">Sibionics GS3</string>
+    <string name="sibionics_scan_permission_denied">Bluetooth scan permission denied</string>
+    <string name="sibionics_qr_failed">Could not read a code from that image</string>
+    <string name="sibionics_bluetooth_unavailable">Bluetooth is unavailable</string>
+    <string name="sibionics_qr_from_gallery">Read code from a photo</string>
+    <string name="sibionics_pair">Pair and start</string>
+    <string name="sibionics_setup_title">Sensor</string>
+    <string name="sibionics_pair_sensor">Pair a sensor</string>
+    <string name="sibionics_pair_new_sensor">Pair a new sensor</string>
+    <string name="sibionics_pair_new_sensor_message">The sensor you use now is disconnected while you pair. If you leave without pairing, it is connected again.</string>
+    <string name="sibionics_step_sensor_title">Scan the sensor code</string>
+    <string name="sibionics_step_sensor_hint">Point the camera at the small square code printed on the sensor or on its box.</string>
+    <string name="sibionics_code_read" comment="%1$s is the text of the code the camera read">Code read: %1$s</string>
+    <string name="sibionics_sensor_code_is_transmitter">This is the code of the transmitter. Scan the code of the sensor first.</string>
+    <string name="sibionics_type_by_hand">Type by hand</string>
+    <string name="sibionics_step_type_title">Choose the sensor type</string>
+    <string name="sibionics_step_type_hint">Choose the type of your sensor. The sensor does not work with a wrong type.</string>
+    <string name="sibionics_step_transmitter_title">Scan the transmitter code</string>
+    <string name="sibionics_step_transmitter_hint">Point the camera at the small square code printed on the transmitter.</string>
+    <string name="sibionics_step_bluetooth_title">Choose the sensor</string>
+    <string name="sibionics_step_bluetooth_hint">Keep the sensor near the phone and choose it in the list.</string>
+    <string name="sibionics_transmitter_name" comment="%1$s is the Bluetooth name of the transmitter, read from its code">Transmitter %1$s</string>
+    <string name="sibionics_transmitter_searching">Looking for the transmitter over Bluetooth. Keep it near the phone.</string>
+    <string name="sibionics_transmitter_found" comment="%1$s is a Bluetooth address, like AA:BB:CC:DD:EE:FF">Bluetooth address: %1$s</string>
+    <string name="sibionics_scan_again">Scan again</string>
+    <string name="sibionics_type_address">Type the address</string>
+    <string name="sibionics_reset_transmitter">Reset the transmitter</string>
+    <string name="sibionics_reset_transmitter_summary">Erases the transmitter memory. Only select this when pairing a new sensor with a previously used transmitter.</string>
+    <string name="qr_camera_permission_refused">Camera access is required to scan a sensor code. You can also enter the code manually.</string>
+    <string name="sibionics_transmitter_code">Transmitter code</string>
+    <string name="sibionics_transmitter_code_wrong">This is not a Sibionics 2 transmitter code.</string>
+    <string name="sibionics_algorithm_model">Sensor algorithm</string>
+    <string name="sibionics_model_stock">Stock (recommended)</string>
+    <string name="sibionics_model_state">State model (advanced)</string>
+    <string name="sibionics_model_balanced">Balanced tracker (advanced)</string>
+    <string name="sibionics_model_responsive">Responsive estimator (advanced)</string>
+    <string name="sibionics_model_adaptive_v2">Adaptive V2 (experimental)</string>
+    <string name="sibionics_algorithm_model_summary">Stock is the vendor algorithm and the recommended default. The other models re-estimate the sensor signal and are for advanced users.</string>
+    <string name="sibionics_algorithm_section">Sensor algorithm</string>
+    <string name="sibionics_sensor_calibration">Sensor integrated calibration (advanced)</string>
+    <string name="sibionics_sensor_calibration_summary">Uses the sensor\'s own integrated calibration. It is paused while a calibration plugin of AAPS is selected, so the two corrections do not stack.</string>
+    <string name="sibionics_sensor_calibration_paused">Paused: a calibration plugin of AAPS is selected and corrects the readings.</string>
+    <string name="sibionics_sensitivity_override_title">Override sensor sensitivity</string>
+    <string name="sibionics_sensitivity_override_summary">Advanced. The value scales the sensor signal; 1.00 leaves it unchanged. Auto uses the sensitivity carried by the sensor code.</string>
+    <string name="sibionics_sensitivity_value">Sensitivity</string>
+    <string name="sibionics_sensitivity_value_summary">Only used while the override is on. 0.80 weakens the signal, 2.50 strengthens it.</string>
+    <string name="sibionics_sensitivity_section">Sensitivity</string>
+    <string name="sibionics_sensitivity_auto">Auto: %1$s (from the sensor code)</string>
+    <string name="sibionics_sensitivity_use_auto">Use auto</string>
+    <string name="sibionics_state_stopped">Not connected.</string>
+    <string name="sibionics_state_connecting">Connecting to the sensor…</string>
+    <string name="sibionics_state_signing_in">Connected. Signing in to the sensor…</string>
+    <string name="sibionics_state_signed_in">Signed in. Setting the time of the sensor…</string>
+    <string name="sibionics_state_requesting_data">Asking the sensor for its data…</string>
+    <string name="sibionics_state_streaming">The sensor works and sends data.</string>
+    <string name="sibionics_state_resetting">The reset is sent. The transmitter starts again…</string>
+    <string name="sibionics_state_sign_in_failed">The sensor refused the sign-in. Check the sensor type and pair again.</string>
+    <string name="sibionics_state_lost">The connection is lost. Connecting again…</string>
+    <string name="sibionics_section_link">Connection</string>
+    <string name="sibionics_driver_error" comment="%1$s is the error text of the driver">Driver error: %1$s</string>
+    <string name="sibionics_reconnect">Connect again</string>
+    <string name="sibionics_forget_sensor">Forget the sensor</string>
+    <string name="sibionics_forget_sensor_message">The driver stops and does not look for this sensor again. The glucose values already in AAPS stay. To use the sensor again, pair it again.</string>
+    <string name="sibionics_row_last_reading">Last reading</string>
+    <string name="sibionics_no_reading">No reading yet</string>
+    <string name="sibionics_row_battery">Transmitter battery</string>
+    <string name="sibionics_battery_value" comment="%1$d is the charge in percent">%1$d%%</string>
+    <string name="sibionics_row_name">Name</string>
+    <string name="sibionics_row_type">Type</string>
+    <string name="sibionics_row_address">Bluetooth address</string>
+    <string name="sibionics_row_started">Started</string>
+    <string name="sibionics_start_unknown">Not reported yet</string>
+    <string name="sibionics_row_works_until">Works until</string>
+    <string name="sibionics_end_unknown">Not known for this type</string>
+    <string name="sibionics_row_time_left">Time left</string>
+    <string name="sibionics_time_over">The sensor time is over</string>
+    <plurals name="sibionics_days">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <plurals name="sibionics_hours">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
+    <string name="sibionics_no_sensor">No sensor paired yet.</string>
+    <string name="sibionics_algorithm_selection">Sensor algorithm (advanced)</string>
+    <string name="sibionics_algorithm_selection_summary">Calibrated modes use the sensor integrated calibration. Do not combine them with AAPS Linear Calibration: both corrections would stack. Leave STOCK selected and calibrate in AAPS.</string>
+    <string name="sibionics_sensitivity_override">Sensitivity override (advanced)</string>
+    <string name="sibionics_end_alarm_section">Alarm before the sensor ends</string>
+    <string name="sibionics_end_alarm_off">Off</string>
+    <string name="sibionics_end_alarm_summary">AAPS sounds an alarm once when this much time is left to the end of the sensor. It works only when the end of the sensor is known.</string>
+    <plurals name="sibionics_end_alarm_text">
+        <item quantity="one">The Sibionics sensor ends in about %1$d hour.</item>
+        <item quantity="other">The Sibionics sensor ends in about %1$d hours.</item>
+    </plurals>
+    <string name="sibionics_glucose_alarm_section">Glucose alarms</string>
+    <string name="sibionics_glucose_alarm_summary">The alarms check the glucose value AAPS shows, after AAPS calibration. They sound like other AAPS alarms: the volume grows step by step and they sound in silent mode, as the AAPS alert settings say.</string>
+    <string name="sibionics_glucose_alarm_low">Low glucose alarm</string>
+    <string name="sibionics_glucose_alarm_high">High glucose alarm</string>
+    <string name="sibionics_glucose_alarm_threshold" comment="%1$s is a glucose value with its unit">Sounds at %1$s</string>
+    <string name="sibionics_glucose_alarm_default_snooze">Snooze button</string>
+    <string name="sibionics_glucose_alarm_schedule">Schedule</string>
+    <string name="sibionics_glucose_alarm_schedule_off">Alarms sound at any time</string>
+    <string name="sibionics_glucose_alarm_schedule_sound_inside">Alarms sound only in this time</string>
+    <string name="sibionics_glucose_alarm_schedule_quiet_inside">Alarms are quiet in this time</string>
+    <string name="sibionics_glucose_alarm_from" comment="%1$s is a time of day">From %1$s</string>
+    <string name="sibionics_glucose_alarm_to" comment="%1$s is a time of day">To %1$s</string>
+    <string name="sibionics_glucose_alarm_all_off">Turn all glucose alarms off for</string>
+    <string name="sibionics_glucose_alarm_all_off_until" comment="%1$s is a time of day">All glucose alarms are off until %1$s</string>
+    <string name="sibionics_glucose_alarm_turn_on">Turn on now</string>
+    <string name="sibionics_glucose_alarm_low_text" comment="%1$s is a glucose value with its unit">Low glucose: %1$s</string>
+    <string name="sibionics_glucose_alarm_high_text" comment="%1$s is a glucose value with its unit">High glucose: %1$s</string>
+    <string name="sibionics_glucose_alarm_snooze" comment="Button. %1$d is a number of minutes">Snooze %1$d min</string>
+    <string name="sibionics_glucose_alarm_choose">Choose time</string>
+    <string name="sibionics_glucose_alarm_snooze_title">Snooze this alarm for</string>
+    <string name="sibionics_glucose_alarm_snoozed_until" comment="%1$s is a time of day">Snoozed until %1$s</string>
+    <plurals name="sibionics_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <string name="sibionics_storage_error">Sibionics readings could not be saved. Sensor history needs to be checked.</string>
+    <string name="sibionics_invalid_reading">Invalid Sibionics reading or sample time. Check the sensor and phone clock.</string>
+</resources>

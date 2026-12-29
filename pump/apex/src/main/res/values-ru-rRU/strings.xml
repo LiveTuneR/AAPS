@@ -139,6 +139,7 @@
     <string name="diagnostic_bolus_state">Сверка болюса</string>
     <string name="diagnostic_bolus_operation">UUID операции</string>
     <string name="diagnostic_bolus_requested">Запрошено</string>
+    <string name="diagnostic_requested_steps">%1$.3f Ед / %2$d</string>
     <string name="diagnostic_bolus_live">Завершено по live</string>
     <string name="diagnostic_bolus_history">Постоянная история</string>
     <string name="diagnostic_bolus_age">Возраст операции</string>

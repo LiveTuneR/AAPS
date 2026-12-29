@@ -65,7 +65,8 @@ class SignatureVerifierPlugin(
     aapsLogger, rh, preferences, notificationManager
 ), PluginConstraints {
 
-    private var handler: Handler? = null
+    @Volatile private var handler: Handler? = null
+    private val refresh = CertificateRefreshAttempts()
 
     private val REVOKED_CERTS_URL = "https://raw.githubusercontent.com/nightscout/AndroidAPS/master/app/src/main/assets/revoked_certs.txt"
     private val UPDATE_INTERVAL = 1.days.inWholeMilliseconds
@@ -86,13 +87,7 @@ class SignatureVerifierPlugin(
             @Suppress("TooGenericExceptionCaught")
             try {
                 loadLocalRevokedCerts()
-                if (shouldDownloadCerts()) {
-                    try {
-                        downloadAndSaveRevokedCerts()
-                    } catch (e: IOException) {
-                        aapsLogger.error("Could not download revoked certs", e)
-                    }
-                }
+                refreshIfDue()
                 if (hasIllegalSignature()) showNotification()
             } catch (e: Exception) {
                 aapsLogger.error("Error in SignatureVerifierPlugin", e)
@@ -112,16 +107,22 @@ class SignatureVerifierPlugin(
             showNotification()
             value.set(false)
         }
-        if (shouldDownloadCerts()) {
-            handler?.post {
-                try {
-                    downloadAndSaveRevokedCerts()
-                } catch (e: IOException) {
-                    aapsLogger.error("Could not download revoked certs", e)
-                }
-            }
-        }
+        if (shouldDownloadCerts() && refresh.ready(android.os.SystemClock.elapsedRealtime()))
+            handler?.post { refreshIfDue() }
         return value
+    }
+
+    // Both entry points run downloads on the handler. Recheck after queueing so a burst
+    // cannot repeat a finished request. Local verification is never rate limited.
+    private fun refreshIfDue() {
+        if (!shouldDownloadCerts() || !refresh.begin(android.os.SystemClock.elapsedRealtime())) return
+        try {
+            downloadAndSaveRevokedCerts()
+        } catch (e: IOException) {
+            aapsLogger.error("Could not download revoked certs", e)
+        } finally {
+            refresh.finish(android.os.SystemClock.elapsedRealtime())
+        }
     }
 
     private fun showNotification() {

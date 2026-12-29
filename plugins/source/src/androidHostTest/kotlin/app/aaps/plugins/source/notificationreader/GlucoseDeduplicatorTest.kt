@@ -2,6 +2,10 @@ package app.aaps.plugins.source.notificationreader
 
 import com.google.common.truth.Truth.assertThat
 import org.junit.jupiter.api.Test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
 
 class GlucoseDeduplicatorTest {
 
@@ -28,6 +32,34 @@ class GlucoseDeduplicatorTest {
     }
 
     // ----- basic -----
+
+    @Test fun failedOrCancelledInsertKeepsTheNextNotificationEligible() = runTest {
+        val store = MemStore()
+        val reader = GlucoseDeduplicator(configWith("p" to 1), store)
+        assertThat(reader.record("p", min1) { false }).isFalse()
+        try {
+            reader.record("p", min1) { throw java.io.IOException() }
+            error("storage error swallowed")
+        } catch (_: java.io.IOException) { }
+        val waiting = CompletableDeferred<Boolean>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) { reader.record("p", min1) { waiting.await() } }
+        first.cancel()
+        first.join()
+        assertThat(store.data).isNull()
+        assertThat(reader.record("p", min1 + 1) { true }).isTrue()
+        assertThat(reader.record("p", min1 + 2) { error("duplicate insert") }).isFalse()
+    }
+
+    @Test fun concurrentDuplicatesWaitForTheFirstCommitAndNeverHitStorageTwice() = runTest {
+        val reader = GlucoseDeduplicator(configWith("p" to 5), MemStore())
+        val first = CompletableDeferred<Boolean>()
+        val one = async(start = CoroutineStart.UNDISPATCHED) { reader.record("p", min1) { first.await() } }
+        val two = async(start = CoroutineStart.UNDISPATCHED) { reader.record("p", min1 + 1) { error("duplicate insert") } }
+        assertThat(two.isCompleted).isFalse()
+        first.complete(true)
+        assertThat(one.await()).isTrue()
+        assertThat(two.await()).isFalse()
+    }
 
     @Test
     fun `first reading is always accepted`() {

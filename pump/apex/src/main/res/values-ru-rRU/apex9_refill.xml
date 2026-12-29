@@ -1,0 +1,12 @@
+<resources>
+    <string name="apex_refill_choice">Использовать журнал заправок помпы</string>
+    <string name="apex_refill_summary">Брать смену резервуара и канюли из журнала Apex вместо оценки по уровню инсулина. Протоколы 4.10–4.12. Сверяйте время с помпой.</string>
+    <string name="apex_refill_title">Журнал заправок</string>
+    <string name="apex_refill_tubing">Резервуар и трубка</string>
+    <string name="apex_refill_cannula">Канюля</string>
+    <string name="apex_refill_retry">Ответ неполный или время недостоверно. Ждём обновления.</string>
+    <string name="apex_refill_wait">Ожидание первого полного чтения</string>
+    <string name="apex_refill_skipped">Проверьте события. Часть записей помпы не импортирована.</string>
+    <string name="apex_refill_empty">Помпа вернула пустой журнал</string>
+    <string name="apex_refill_note">Журнал Apex · заполнение %1$.3f ед.</string>
+</resources>

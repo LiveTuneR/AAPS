@@ -84,7 +84,6 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.time.LocalDateTime
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.WeekFields
 import kotlin.math.floor
@@ -176,12 +175,13 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
 
     /** The CWF-wide `complicationStyle` values, decoded once per [setWatchfaceStyle] pass. */
     private val complicationStyle = ComplicationGlobalStyle(this)
+    private val styleToken = Any()
 
     // internal, not public: [complicationSlots] hands out an internal type.
     internal companion object : WatchFaceComplicationSlots, WatchFaceSettings {
 
         /**
-         * The instance that last initialised the shared enum state - see the note in
+         * Token of the instance that last initialised the shared enum state. See
          * [setWatchfaceStyle].
          *
          * Deliberately process-wide, because the state it guards is: `ViewMap`, `FontMap`,
@@ -189,10 +189,9 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
          * singletons for the whole process even though several `CustomWatchface` instances can exist
          * at once.
          *
-         * Only ever compared by identity, never dereferenced, so it keeps a dead instance
-         * recognisable without keeping it usable.
+         * Comparing private tokens preserves identity without retaining a stopped service.
          */
-        private var styleOwner: CustomWatchface? = null
+        private var styleOwnerToken: Any? = null
 
         /**
          * This watch face's half of the [WatchFaceComplicationSlots] contract: one data source picker
@@ -810,8 +809,9 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
 
     private fun updateClockHands() {
         // From the render instant, not the wall clock, so a prepared frame carries the hands of the
-        // second it will be shown in - see [setRenderInstant].
-        val now = LocalTime.ofInstant(Instant.ofEpochMilli(renderNow()), ZoneId.systemDefault())
+        // second it will be shown in - see [setRenderInstant]. Not LocalTime.ofInstant: it needs API 31, and
+        // the watch runs on API 30 too (Wear OS 3), where it threw NoSuchMethodError.
+        val now = Instant.ofEpochMilli(renderNow()).atZone(ZoneId.systemDefault()).toLocalTime()
         binding.secondHand.rotation = now.second * 6f
         binding.minuteHand.rotation = now.minute * 6f + now.second * 0.1f
         binding.hourHand.rotation = now.hour * 30f + now.minute * 0.5f + now.second * (0.5f / 60f)
@@ -955,9 +955,9 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
                 // unchanged its own json looks. Clearing jsonString forces the full re-init below.
                 // Without this, switching between the code-based watch face and a WFF face leaves
                 // whichever renders next drawing with the other one's configuration.
-                if (styleOwner !== this) {
+                if (styleOwnerToken !== styleToken) {
                     jsonString = ""
-                    styleOwner = this
+                    styleOwnerToken = styleToken
                 }
                 if (!resDataMap.isEquals(it.resData) || jsonString != it.json) {
                     resDataMap = it.resData
@@ -1941,7 +1941,7 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
         }
     }
 
-    private class DynProvider(val cwf: CustomWatchface, val dataJson: JSONObject, val valueMap: ValueMap, val width: Int, val height: Int) {
+    private class DynProvider(val dataJson: JSONObject, val valueMap: ValueMap, val width: Int, val height: Int) {
 
         private val dynDrawable = mutableMapOf<Int, Drawable?>()
         private val dynColor = mutableMapOf<Int, Int>()
@@ -2052,7 +2052,8 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
         private fun getIntValue(dynMap: MutableMap<Int, Int>, step: Int, cwf: CustomWatchface) =
             if (step > 0) dataRange?.let { dataRange -> dataValue(cwf)?.let { dynMap[valueMap.stepValue(it, dataRange, step)] } ?: dynMap[0] ?: dynMap[1] } else null
 
-        private fun load() {
+        // Providers are cached across renders. Use the face only while resolving its resources.
+        private fun load(cwf: CustomWatchface) {
             DataRange(dataJson.optDouble(JsonKeys.MINDATA.key, valueMap.min), dataJson.optDouble(JsonKeys.MAXDATA.key, valueMap.max)).let { defaultRange ->
                 dataRange = defaultRange
                 dynRange = parseDataRange(dataJson.optJSONObject(JsonKeys.DYNVALUE.key), defaultRange)
@@ -2060,9 +2061,9 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
                 leftRange = parseDataRange(dataJson.optJSONObject(JsonKeys.LEFTOFFSET.key), defaultRange)
                 rotationRange = parseDataRange(dataJson.optJSONObject(JsonKeys.ROTATIONOFFSET.key), defaultRange)
             }
-            getDrawableSteps(dynDrawable, JsonKeys.IMAGE.key, JsonKeys.INVALIDIMAGE.key)
-            getColorSteps(dynColor, JsonKeys.COLOR.key, JsonKeys.INVALIDCOLOR.key)
-            getColorSteps(dynFontColor, JsonKeys.FONTCOLOR.key, JsonKeys.INVALIDFONTCOLOR.key)
+            getDrawableSteps(cwf, dynDrawable, JsonKeys.IMAGE.key, JsonKeys.INVALIDIMAGE.key)
+            getColorSteps(cwf, dynColor, JsonKeys.COLOR.key, JsonKeys.INVALIDCOLOR.key)
+            getColorSteps(cwf, dynFontColor, JsonKeys.FONTCOLOR.key, JsonKeys.INVALIDFONTCOLOR.key)
             getIntSteps(dynTextSize, JsonKeys.TEXTSIZE.key, JsonKeys.INVALIDTEXTSIZE.key)
             getIntSteps(dynLeftOffset, JsonKeys.LEFTOFFSET.key, JsonKeys.INVALIDLEFTOFFSET.key)
             getIntSteps(dynTopOffset, JsonKeys.TOPOFFSET.key, JsonKeys.INVALIDTOPOFFSET.key)
@@ -2070,7 +2071,7 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
             getStringSteps(dynTextValue, JsonKeys.TEXTVALUE.key, JsonKeys.INVALIDTEXTVALUE.key)
         }
 
-        private fun getDrawableSteps(dynMap: MutableMap<Int, Drawable?>, key: String, invalidKey: String) {
+        private fun getDrawableSteps(cwf: CustomWatchface, dynMap: MutableMap<Int, Drawable?>, key: String, invalidKey: String) {
             if (dataJson.has(invalidKey))
                 dynMap[0] = dataJson.optString(invalidKey).let { cwf.resDataMap[it]?.toDrawable(cwf.resources, width, height) }
             var idx = 1
@@ -2080,7 +2081,7 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
             }
         }
 
-        private fun getColorSteps(dynMap: MutableMap<Int, Int>, key: String, invalidKey: String) {
+        private fun getColorSteps(cwf: CustomWatchface, dynMap: MutableMap<Int, Int>, key: String, invalidKey: String) {
             if (dataJson.has(invalidKey))
                 dynMap[0] = cwf.getColor(dataJson.optString(invalidKey))
             var idx = 1
@@ -2135,7 +2136,7 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
 
                 cwf.dynPref[keyPref]?.let { dynPref ->
                     ValueMap.fromKey(dynPref.optString(JsonKeys.VALUEKEY.key, defaultViewKey)).let { valueMap ->
-                        DynProvider(cwf, dynPref, valueMap, width, height).also { it.load() }
+                        DynProvider(dynPref, valueMap, width, height).also { it.load(cwf) }
                     }
                 }?.also { dynData[defaultViewKey] = it }
 
@@ -2144,7 +2145,7 @@ class CustomWatchface : BaseWatchFace(), CwfRenderTarget {
 
                 dynJson?.optJSONObject(key)?.let { dynJson ->
                     ValueMap.fromKey(dynJson.optString(JsonKeys.VALUEKEY.key, defaultViewKey)).let { valueMap ->
-                        DynProvider(cwf, dynJson, valueMap, width, height).also { it.load() }
+                        DynProvider(dynJson, valueMap, width, height).also { it.load(cwf) }
                     }
                 }?.also { dynData[defaultViewKey] = it }
 

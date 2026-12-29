@@ -198,6 +198,54 @@ internal class TempTargetManagementViewModelTest {
     // editor copied that duration, so activating from the editor would start a target that never ends and
     // that no scene would ever close.
 
+    @Test fun expiredPresetRestoresItsSavedDurationAndKeepsNotes() = runTest {
+        val active = sceneTargetWithoutEnd(TT.Reason.ACTIVITY, Constants.DEFAULT_TT_ACTIVITY_TARGET).copy(duration = 120_000L)
+        whenever(dateUtil.now()).thenReturn(NOW)
+        whenever(persistenceLayer.getTemporaryTargetActiveAt(NOW)).thenReturn(active)
+        givenBuiltInsInMmol()
+        assertThat(sut.uiState.value.editorDuration).isEqualTo(120_000L)
+        sut.updateNotes("keep")
+        whenever(dateUtil.now()).thenReturn(active.end)
+        sut.refreshData()
+        advanceUntilIdle()
+        val state = sut.uiState.value
+        assertThat(state.activeTT).isNull()
+        assertThat(state.currentCardIndex).isEqualTo(1)
+        assertThat(state.editorDuration).isEqualTo(defaultBuiltIns[1].duration)
+        assertThat(state.notes).isEqualTo("keep")
+    }
+
+    @Test fun standaloneExpiryLeavesUserEditsAndDoesNotPrepareOnTheBoundaryTap() = runTest {
+        val active = sceneTargetWithoutEnd(TT.Reason.CUSTOM, 144.0).copy(duration = 120_000L)
+        whenever(dateUtil.now()).thenReturn(NOW)
+        whenever(persistenceLayer.getTemporaryTargetActiveAt(NOW)).thenReturn(active)
+        givenBuiltInsInMmol()
+        sut.updateEditorTarget(6.7)
+        sut.updateEditorDuration(420_000L)
+        whenever(dateUtil.now()).thenReturn(active.end)
+        sut.activateWithEditorValues { error("expired target was activated") }
+        advanceUntilIdle()
+        org.mockito.kotlin.verifyNoInteractions(batchExecutor)
+        val state = sut.uiState.value
+        assertThat(state.activeTT).isNull()
+        assertThat(state.editorTarget).isEqualTo(6.7)
+        assertThat(state.editorDuration).isEqualTo(420_000L)
+    }
+
+    @Test fun standaloneExpiryLoadsTheFirstPresetWhenNoEditsWereMade() = runTest {
+        val active = sceneTargetWithoutEnd(TT.Reason.CUSTOM, 144.0).copy(duration = 120_000L)
+        whenever(dateUtil.now()).thenReturn(NOW)
+        whenever(persistenceLayer.getTemporaryTargetActiveAt(NOW)).thenReturn(active)
+        givenBuiltInsInMmol()
+        whenever(dateUtil.now()).thenReturn(active.end + 1)
+        sut.refreshData()
+        advanceUntilIdle()
+        val state = sut.uiState.value
+        assertThat(state.selectedPreset?.id).isEqualTo(defaultBuiltIns.first().id)
+        assertThat(state.editorDuration).isEqualTo(defaultBuiltIns.first().duration)
+        assertThat(state.currentCardIndex).isEqualTo(0)
+    }
+
     private fun sceneTargetWithoutEnd(reason: TT.Reason, targetMgdl: Double) = TT(
         timestamp = NOW - 60_000L, utcOffset = 0, reason = reason,
         lowTarget = targetMgdl, highTarget = targetMgdl, duration = Long.MAX_VALUE

@@ -1006,25 +1006,20 @@ class ComboV2Plugin(
             return pumpEnactResult
         }
 
+        // A manual command may already own the display while a previously queued SMB is executing.
+        val displayGeneration = bolusProgressData.currentGeneration.takeIf {
+            bolusProgressData.state.value?.isSMB == (detailedBolusInfo.bolusType == BS.Type.SMB)
+        }
         val bolusProgressJob = pumpCoroutineScope.launch {
             acquiredPump.bolusDeliveryProgressFlow
                 .collect { progressReport ->
-                    when (progressReport.stage) {
-                        is RTCommandProgressStage.DeliveringBolus -> {
-                            val percent = (progressReport.overallProgress * 100).toInt()
-                            val totalInsulin = bolusProgressData.state.value?.insulin ?: detailedBolusInfo.insulin
-                            val status = if (percent == 100) InterfacesStrings.bolus_delivered_successfully.withArgs(totalInsulin)
-                            else InterfacesStrings.bolus_delivering.withArgs(totalInsulin * percent / 100.0)
-                            bolusProgressData.updateProgress(percent, status)
-                        }
-
-                        BasicProgressStage.Finished               -> {
-                            val percent = (progressReport.overallProgress * 100).toInt()
-                            bolusProgressData.updateProgress(percent, TextRef.Literal("Bolus finished, performing post-bolus checks"))
-                        }
-
-                        else                                      -> Unit
-                    }
+                    // A finished command can still be followed by an error during the history check.
+                    if (displayGeneration == null || progressReport.stage !is RTCommandProgressStage.DeliveringBolus) return@collect
+                    val percent = (progressReport.overallProgress * 100).toInt()
+                    if (percent !in 0..99) return@collect
+                    val totalInsulin = bolusProgressData.state.value?.insulin ?: return@collect
+                    val status = InterfacesStrings.bolus_delivering.withArgs(totalInsulin * percent / 100.0)
+                    bolusProgressData.reportProgress(displayGeneration, percent, status)
                 }
         }
 
@@ -1208,6 +1203,16 @@ class ComboV2Plugin(
                     "Pump enact result: success ${pumpEnactResult.success} enacted ${pumpEnactResult.enacted} bolusDelivered ${pumpEnactResult.bolusDelivered}"
                 )
                 bolusJob = null
+                // Only report the amount already determined above. Never infer a dose from a UI percentage.
+                displayGeneration?.let { generation ->
+                    val reported = if (bolusNotGiven) 0 else amountSoFarWhenOutcomeUnknown ?: newBolus?.bolusAmount
+                    val percent = confirmedBolusPercent(requestedBolusAmount, reported, pumpEnactResult.success)
+                    val status = if (percent == null && pumpEnactResult.success) TextRef.AndroidRes(R.string.combov2_bolus_full_unconfirmed)
+                    else TextRef.Literal(pumpEnactResult.comment)
+                    bolusProgressData.reportProgress(
+                        generation, percent, status, reported?.let { PumpInsulin(pumpEnactResult.bolusDelivered) }, terminal = true
+                    )
+                }
                 bolusProgressJob.cancelAndJoin()
             }
         }
@@ -1351,7 +1356,8 @@ class ComboV2Plugin(
             try {
                 executeCommand {
 
-                    val tbrComment = when (acquiredPump.setTbr(percentage, durationInMinutes, tbrType, force100Percent)) {
+                    val verified = acquiredPump.setTbrWithReport(percentage, durationInMinutes, tbrType, force100Percent)
+                    val tbrComment = when (verified.outcome) {
                         ComboCtlPump.SetTbrOutcome.SET_NORMAL_TBR                  ->
                             rh.gs(R.string.combov2_setting_tbr_succeeded)
 
@@ -1369,6 +1375,7 @@ class ComboV2Plugin(
                         success = true
                         enacted = true
                         comment = tbrComment
+                        recordVerifiedTbr(verified)
                     }
                 }
             } catch (e: QuantityNotChangingException) {
@@ -2429,8 +2436,6 @@ class ComboV2Plugin(
     }
 
     private fun reportFinishedBolus(status: String, id: Long, pumpEnactResult: PumpEnactResult, succeeded: Boolean) {
-        bolusProgressData.updateProgress(100)
-
         pumpEnactResult.apply {
             success = succeeded
             comment = status

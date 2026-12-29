@@ -37,11 +37,8 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.binding
 import dev.zacsweers.metrox.viewmodel.ViewModelKey
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -51,8 +48,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 // Registers itself: @ViewModelKey infers the key from the class. No graph entry, and deliberately
@@ -76,31 +71,33 @@ class StatusViewModel(
     private val processedDeviceStatusData: ProcessedDeviceStatusData
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(StatusUiState())
-    val uiState: StateFlow<StatusUiState> = _uiState.asStateFlow()
+    private val refresh = StatusRefresh(viewModelScope, ::readStatus, ::readCannulaUsage)
+    val uiState: StateFlow<StatusUiState> = refresh.uiState
 
     init {
-        // Refresh only while a screen shows the status lights. Every screen collects uiState with
-        // collectAsStateWithLifecycle, so in the background there is no subscriber and nothing here runs.
-        // The ticker emits at once, so a screen that starts collecting gets a fresh state straight away.
-        _uiState.subscriptionCount
+        refresh.subscribers
             .map { it > 0 }
             .distinctUntilChanged()
-            .flatMapLatest { visible -> if (visible) refreshTriggers() else emptyFlow() }
-            .onEach { refreshState() }
+            .flatMapLatest { visible ->
+                if (visible) refreshTriggers().onEach { reset ->
+                    if (reset) refresh.reset() else refresh.request()
+                } else {
+                    refresh.stop()
+                    emptyFlow()
+                }
+            }
             .launchIn(viewModelScope)
     }
 
-    private fun refreshTriggers(): Flow<Unit> = merge(
-        // The ages move with time, and the cannula usage grows with every bolus and temp basal
-        tickerFlow(60_000L),
-        rxBus.toFlow(EventInitializationChanged::class).map { },
-        rxBus.toFlow(EventConfigBuilderChange::class).map { },
-        persistenceLayer.observeChanges(TE::class).map { },
-        persistenceLayer.databaseClearedFlow.map { },
-        // AAPSCLIENT: the reservoir comes from the NS device status
-        rxBus.toFlow(EventNsClientStatusUpdated::class).map { },
-        pumpLevelChanges()
+    // True invalidates the displayed pump or database identity before any new reads.
+    private fun refreshTriggers(): Flow<Boolean> = merge(
+        tickerFlow(60_000L).map { false },
+        rxBus.toFlow(EventInitializationChanged::class).map { true },
+        rxBus.toFlow(EventConfigBuilderChange::class).map { true },
+        persistenceLayer.observeChanges(TE::class).map { false },
+        persistenceLayer.databaseClearedFlow.map { true },
+        rxBus.toFlow(EventNsClientStatusUpdated::class).map { false },
+        pumpLevelChanges().map { false }
     )
 
     /**
@@ -119,58 +116,25 @@ class StatusViewModel(
                 merge(pump.reservoirLevel.drop(1), pump.batteryLevel.drop(1)).map { }
             }
 
-    /** The refresh that is still running, if any. */
-    private var refreshJob: Job? = null
-
-    private fun refreshState() {
-        // Several triggers can come close together. Each call used to start its own cannula usage
-        // calculation and none was ever cancelled, so they piled up on the database until the IOB
-        // calculation and the pump status read stalled. Only the newest refresh matters, so the one
-        // still running is cancelled.
-        refreshJob?.cancel()
-        refreshJob = viewModelScope.launch {
-            val pump = activePlugin.activePump
-            val pumpDescription = pump.pumpDescription
-            val isInitialized = pump.isInitialized()
-            val isPatchPump = pumpDescription.isPatchPump
-
-            // Build status items (without expensive TDD calculation)
-            val sensorStatus = buildSensorStatus()
-            val insulinStatus = buildInsulinStatus(isPatchPump, pumpDescription.maxReservoirReading.toDouble())
-            val cannulaChange = withContext(aapsIoDispatcher) {
-                persistenceLayer.getLastTherapyRecordUpToNow(TE.Type.CANNULA_CHANGE)
-            }
-            val cannulaStatus = buildCannulaStatus(cannulaChange, isPatchPump, includeTddCalculation = false)
-            val batteryStatus = if (!isPatchPump || pumpDescription.useHardwareLink) {
-                buildBatteryStatus()
-            } else null
-
-            _uiState.update { state ->
-                state.copy(
-                    sensorStatus = sensorStatus,
-                    insulinStatus = insulinStatus,
-                    // Preserve previous cannula level while TDD recalculates
-                    cannulaStatus = state.cannulaStatus?.let { prev ->
-                        cannulaStatus.copy(
-                            level = prev.level,
-                            levelStatus = prev.levelStatus,
-                            levelPercent = prev.levelPercent
-                        )
-                    } ?: cannulaStatus,
-                    batteryStatus = batteryStatus,
-                    showFill = pumpDescription.isRefillingCapable && isInitialized,
-                    showPumpBatteryChange = pumpDescription.isBatteryReplaceable || pump.isBatteryChangeLoggingEnabled(),
-                    isPatchPump = isPatchPump
-                )
-            }
-
-            // Calculate cannula usage (expensive operation). The items above are already shown, and the
-            // usage is part of this job, so a newer refresh cancels it too.
-            val cannulaStatusWithUsage = buildCannulaStatus(cannulaChange, isPatchPump, includeTddCalculation = true)
-            _uiState.update { state ->
-                state.copy(cannulaStatus = cannulaStatusWithUsage)
-            }
+    private suspend fun readStatus(): StatusSnapshot {
+        val pump = activePlugin.activePump
+        val description = pump.pumpDescription
+        val patch = description.isPatchPump
+        val sensorStatus = buildSensorStatus()
+        val insulinStatus = buildInsulinStatus(patch, description.maxReservoirReading.toDouble())
+        val change = withContext(aapsIoDispatcher) {
+            persistenceLayer.getLastTherapyRecordUpToNow(TE.Type.CANNULA_CHANGE)
         }
+        val snapshot = StatusUiState(
+            sensorStatus = sensorStatus,
+            insulinStatus = insulinStatus,
+            cannulaStatus = buildCannulaStatus(change, patch),
+            batteryStatus = if (!patch || description.useHardwareLink) buildBatteryStatus() else null,
+            showFill = description.isRefillingCapable && pump.isInitialized(),
+            showPumpBatteryChange = description.isBatteryReplaceable || pump.isBatteryChangeLoggingEnabled(),
+            isPatchPump = patch
+        )
+        return StatusSnapshot(snapshot, change?.let { CannulaPeriod(it.id, it.version, it.timestamp, pump.model(), patch) })
     }
 
     private suspend fun buildSensorStatus(): StatusItem {
@@ -242,14 +206,14 @@ class StatusViewModel(
         )
     }
 
-    private suspend fun buildCannulaStatus(event: TE?, isPatchPump: Boolean, includeTddCalculation: Boolean): StatusItem {
-        // Calculate usage since last cannula change (expensive - can be deferred)
-        val usage = if (includeTddCalculation && event != null) {
-            withContext(aapsIoDispatcher) {
-                tddCalculator.calculateIntervalWithCachedDays(event.timestamp, dateUtil.now(), allowMissingData = false)?.totalAmount ?: 0.0
-            }
-        } else 0.0
+    private suspend fun readCannulaUsage(since: Long): String? {
+        val usage = withContext(aapsIoDispatcher) {
+            tddCalculator.calculateIntervalWithCachedDays(since, dateUtil.now(), allowMissingData = false)?.totalAmount ?: 0.0
+        }
+        return if (usage > 0) rh.gs(CoreUiStrings.value_with_unit, decimalFormatter.to0Decimal(usage), rh.gs(CoreUiStrings.insulin_unit_shortname)) else null
+    }
 
+    private fun buildCannulaStatus(event: TE?, isPatchPump: Boolean): StatusItem {
         val label = if (isPatchPump) rh.gs(CoreUiStrings.patch_pump) else rh.gs(CoreUiStrings.cannula)
         val icon = if (isPatchPump) IcPatchPump else IcCannulaChange
 
@@ -259,7 +223,7 @@ class StatusViewModel(
             changedAt = event?.timestamp,
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewCageWarning, IntKey.OverviewCageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewCageCritical) } ?: 0f,
-            level = if (usage > 0) rh.gs(CoreUiStrings.value_with_unit, decimalFormatter.to0Decimal(usage), rh.gs(CoreUiStrings.insulin_unit_shortname)) else null,
+            level = null,
             levelStatus = StatusLevel.UNSPECIFIED, // Usage doesn't have warning thresholds
             levelPercent = -1f,
             icon = icon,

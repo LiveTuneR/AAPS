@@ -1,0 +1,37 @@
+<resources>
+    <string name="meal_photo_custom">Свой сервис</string>
+    <string name="meal_photo_refine">Отправить повторно с уточнением</string>
+    <string name="meal_photo_access">Сервис отказал в доступе. Проверьте ключ и доступ к модели.</string>
+    <string name="meal_photo_limit">Сервис сообщил о лимите запросов или оплаты. Автоповтора нет.</string>
+    <string name="meal_photo_bad_model">Проверьте имя модели, поддержку фото и формат запроса.</string>
+    <string name="meal_photo_connection">Запрос не выполнен. Проверьте связь и доступность сервиса. Автоповтора нет.</string>
+    <string name="meal_photo_title">Углеводы по фото</string>
+    <string name="meal_photo_back">К штрихкоду и рецепту</string>
+    <string name="meal_photo_privacy">Проверьте порцию на снимке. Уберите из кадра людей, адреса и личные данные. Только по вашей команде снимок и уточнение уйдут в выбранный сервис. Действуют его тарифы и правила хранения.</string>
+    <string name="meal_photo_hint">Блюдо, масса и состав (необязательно)</string>
+    <string name="meal_photo_service">Укажите доверенный сервис с поддержкой изображений и Chat Completions. Адрес, модель и ключ действуют до закрытия окна.</string>
+    <string name="meal_photo_url">Адрес HTTPS с окончанием /chat/completions</string>
+    <string name="meal_photo_model">Имя модели с поддержкой фото</string>
+    <string name="meal_photo_token">Ключ доступа, если нужен</string>
+    <string name="meal_photo_consent">Разрешаю отправить фото и уточнение на %1$s</string>
+    <string name="meal_photo_invalid">Проверьте адрес HTTPS. Не указывайте ключ в адресе.</string>
+    <string name="meal_photo_send">Отправить на оценку</string>
+    <string name="meal_photo_failed">Нет оценки. Проверьте снимок, адрес сервиса и модель. Значения не перенесены.</string>
+    <string name="meal_photo_range">Оценка ИИ · %1$d–%2$d г углеводов</string>
+    <string name="meal_photo_uncertain">Неясен состав или размер порции.</string>
+    <string name="meal_photo_review">Оценка может быть ошибочной. Сверьте массу и состав с этикеткой. Введите самостоятельно проверенное количество. Этот экран не подаёт инсулин.</string>
+    <string name="meal_photo_name">Блюдо</string>
+    <string name="meal_photo_size">Проверенная масса порции, г</string>
+    <string name="meal_photo_chosen">Ваше количество углеводов, г</string>
+    <string name="meal_photo_check">Я проверил блюдо, массу и углеводы</string>
+    <string name="meal_photo_keep">Оставить только числа в локальной истории проверок (последние 20)</string>
+    <string name="meal_photo_wrong">Проверьте массу, углеводы и допустимый диапазон.</string>
+    <string name="meal_photo_replace">Заменить в черновике %1$d г на %2$d г</string>
+    <string name="meal_photo_draft">Перенести в черновик</string>
+    <string name="meal_photo_history">История проверок</string>
+    <string name="meal_photo_storage">История недоступна. Проверьте место на устройстве.</string>
+    <string name="meal_photo_empty">Сохранённых проверок нет</string>
+    <string name="meal_photo_row">%1$s · порция %2$s г · ИИ %3$d–%4$d г · выбрано %5$d г</string>
+    <string name="meal_photo_clear">Очистить историю проверок</string>
+    <string name="meal_photo_confirm_clear">Подтвердить удаление локальных проверок</string>
+</resources>

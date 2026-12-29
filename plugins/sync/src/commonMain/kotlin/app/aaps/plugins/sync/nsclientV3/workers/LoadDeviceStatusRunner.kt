@@ -10,6 +10,7 @@ import app.aaps.core.nssdk.interfaces.NSAndroidClient
 import app.aaps.core.objects.workflow.WorkOutcome
 
 import app.aaps.plugins.sync.nsclientV3.NSClientV3Plugin
+import app.aaps.plugins.sync.nsclientV3.loadFailure
 import app.aaps.plugins.sync.nsclientV3.data.NSDeviceStatusHandler
 import dev.zacsweers.metro.Inject
 import kotlin.math.max
@@ -36,10 +37,7 @@ class LoadDeviceStatusRunner(
             if (config.AAPSCLIENT) loadAllSinceLastLoad(nsAndroidClient)
             else loadNewest(nsAndroidClient)
         } catch (error: Exception) {
-            aapsLogger.error("Error: ", error)
-            nsClientRepository.addLog("◄ ERROR", error.message)
-            nsClientV3Plugin.lastOperationError = error.message
-            return WorkOutcome.Failure(error.message ?: "error")
+            return nsClientV3Plugin.loadFailure("DeviceStatus", error, aapsLogger, nsClientRepository)
         }
 
         nsClientV3Plugin.lastOperationError = null

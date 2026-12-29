@@ -52,6 +52,7 @@ internal class DataLayerListenerServiceWearTest {
         val sent = captor.firstValue
         assertThat(sent).isInstanceOf(EventData.ActionPing::class.java)
         assertThat((sent as EventData).sourceNodeId).isEqualTo("node-1")
+        assertThat(sut.activityLink.current).isEqualTo(WearActivityLink.Destination("node-1", false))
     }
 
     @Test
@@ -66,5 +67,36 @@ internal class DataLayerListenerServiceWearTest {
         sut.onMessageReceived(message)
 
         verify(rxBus, never()).send(any())
+        assertThat(sut.activityLink.current).isNull()
+    }
+
+    @Test
+    fun disconnectedPhoneIsNotAReusableActivityRoute() {
+        val link = WearActivityLink()
+        link.received("a", batch = true)
+        link.discovered(link.current, "a")
+        assertThat(link.current).isEqualTo(WearActivityLink.Destination("a", true))
+        link.discovered(link.current, null)
+        repeat(2_160) { assertThat(link.current).isNull() }
+        link.discovered(link.current, "b")
+        assertThat(link.current).isEqualTo(WearActivityLink.Destination("b", false))
+        link.received("b", true)
+        link.received("b")
+        assertThat(link.current?.batch).isTrue()
+        link.received("b", false)
+        assertThat(link.current?.batch).isFalse()
+    }
+
+    @Test
+    fun oldLookupCannotOverwriteNewerPacketEvenFromTheSamePhone() {
+        val link = WearActivityLink()
+        link.received("a", true)
+        val before = link.current
+        link.received("a")
+        link.discovered(before, null)
+        assertThat(link.current).isEqualTo(WearActivityLink.Destination("a", true))
+        link.received("b")
+        link.discovered(before, "a")
+        assertThat(link.current).isEqualTo(WearActivityLink.Destination("b", false))
     }
 }

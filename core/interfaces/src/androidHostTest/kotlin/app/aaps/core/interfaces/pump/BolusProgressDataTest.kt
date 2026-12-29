@@ -6,6 +6,8 @@ import app.aaps.core.keys.interfaces.TextRef
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.any
@@ -27,6 +29,70 @@ class BolusProgressDataTest {
         whenever(ch.bolusProgressString(any<PumpInsulin>(), any<Boolean>())).thenReturn("")
         whenever(ch.bolusProgressString(any<PumpInsulin>(), any<Double>(), any<Boolean>())).thenReturn("")
         sut = BolusProgressData(ch, TestScope())
+    }
+
+    @Test
+    fun `an early stop survives queue completion and a late delivery frame`() = runTest {
+        val progress = BolusProgressData(ch, backgroundScope)
+        val gen = progress.start(insulin = 2.0, isSMB = false)
+        val status = TextRef.Literal("Stopped")
+        progress.stopPressed()
+        progress.reportProgress(gen, 35, status, PumpInsulin(0.7), terminal = true)
+        progress.reportProgress(gen, 100, TextRef.Literal("late"))
+        progress.completeAndAutoClear(gen)
+        val state = requireNotNull(progress.state.value)
+        assertThat(state.percent).isEqualTo(35)
+        assertThat(state.delivered).isEqualTo(PumpInsulin(0.7))
+        assertThat(state.status).isEqualTo(status)
+        assertThat(state.wearStatus).isEqualTo(status)
+        assertThat(state.endedEarly).isTrue()
+        assertThat(progress.isStopPressed).isTrue()
+        advanceTimeBy(5_001)
+        assertThat(progress.state.value).isNull()
+    }
+
+    @Test
+    fun `late driver feedback and delayed clear cannot replace a newer bolus`() = runTest {
+        val progress = BolusProgressData(ch, backgroundScope)
+        val old = progress.start(insulin = 0.1, isSMB = true)
+        progress.completeAndAutoClear(old)
+        val gen = progress.start(insulin = 1.0, isSMB = false)
+        progress.reportProgress(gen, 20, TextRef.Literal("now"))
+        progress.reportProgress(old, 0, TextRef.Literal("late"), terminal = true)
+        advanceTimeBy(5_001)
+        val state = requireNotNull(progress.state.value)
+        assertThat(state.percent).isEqualTo(20)
+        assertThat(state.endedEarly).isFalse()
+        assertThat(state.isSMB).isFalse()
+    }
+
+    @Test
+    fun `unknown delivery keeps the last observed progress without reporting success or zero`() {
+        val gen = sut.start(insulin = 2.0, isSMB = false)
+        sut.reportProgress(gen, 40, TextRef.Literal("working"), PumpInsulin(0.8))
+        sut.reportProgress(gen, null, TextRef.Literal("unknown"), terminal = true)
+        sut.completeAndAutoClear(gen)
+        val state = requireNotNull(sut.state.value)
+        assertThat(state.percent).isEqualTo(40)
+        assertThat(state.delivered).isEqualTo(PumpInsulin(0.8))
+        assertThat(state.endedEarly).isTrue()
+        assertThat(state.status).isEqualTo(TextRef.Literal("unknown"))
+    }
+
+    @Test
+    fun `a fully confirmed terminal report still clears normally`() = runTest {
+        val progress = BolusProgressData(ch, backgroundScope)
+        val gen = progress.start(insulin = 1.0, isSMB = false)
+        progress.reportProgress(gen, 100, TextRef.Literal("checking"))
+        assertThat(progress.state.value?.percent).isLessThan(100)
+        progress.reportProgress(gen, 100, TextRef.Literal("confirmed"), PumpInsulin(1.0), terminal = true)
+        progress.reportProgress(gen, 90, TextRef.Literal("late"))
+        progress.completeAndAutoClear(gen)
+        assertThat(progress.state.value?.percent).isEqualTo(100)
+        assertThat(progress.state.value?.endedEarly).isFalse()
+        assertThat(progress.state.value?.delivered).isEqualTo(PumpInsulin(1.0))
+        advanceTimeBy(5_001)
+        assertThat(progress.state.value).isNull()
     }
 
     @Test

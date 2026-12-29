@@ -18,8 +18,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bluetooth
 import app.aaps.core.data.plugin.PluginType
 import app.aaps.core.data.pump.defs.DoseStepSize
 import app.aaps.core.data.pump.defs.ManufacturerType
@@ -27,6 +25,7 @@ import app.aaps.core.data.pump.defs.PumpDescription
 import app.aaps.core.data.pump.defs.PumpType
 import app.aaps.core.data.pump.defs.TimeChangeType
 import app.aaps.core.interfaces.configuration.Config
+import app.aaps.core.ui.compose.icons.IcApexPump
 import app.aaps.core.interfaces.constraints.Constraint
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.constraints.PluginConstraints
@@ -68,6 +67,7 @@ import org.json.JSONException
 
 import org.json.JSONObject
 import dev.zacsweers.metro.Inject
+import java.util.Locale
 import kotlin.math.abs
 
 /**
@@ -107,7 +107,7 @@ class ApexPumpPlugin @Inject constructor(
                 preferences = preferences,
             )
         }
-        .icon(Icons.Filled.Bluetooth)
+        .icon(IcApexPump)
         .pluginName(TextRef.AndroidRes(R.string.apex_plugin_name))
         .description(TextRef.AndroidRes(R.string.apex_plugin_description)),
     ownPreferences = ApexBooleanKey.entries + ApexDoubleKey.entries + ApexStringKey.entries,
@@ -236,15 +236,13 @@ class ApexPumpPlugin @Inject constructor(
         service?.operatorConfirmBolusNotDelivered(operationUuid) ?: false
 
     fun getJSONStatus(profile: Profile, profileName: String, version: String): JSONObject {
-        val now = System.currentTimeMillis()
         if (!isInitialized() || !isConnected()) return JSONObject()
 
-        val date = pump.dateTime
+        val status = pump.status ?: return JSONObject()
+        val date = status.dateTime
         if (date.millis + 60 * 60 * 1000L < System.currentTimeMillis()) {
             return JSONObject()
         }
-        val status = pump.status!!
-
         val pumpJson = JSONObject()
         val statusJson = JSONObject()
         val extendedJson = JSONObject()
@@ -262,8 +260,8 @@ class ApexPumpPlugin @Inject constructor(
             }
             if (status.tbr != null) {
                 extendedJson.put("TempBasalAbsoluteRate", status.tbr.rate ?: (baseBasalRate.cU * status.tbr.percentage!! / 100.0))
-                extendedJson.put("TempBasalStart", dateUtil.dateAndTimeString(now - status.tbr.elapsedMinutes * 1000))
-                extendedJson.put("TempBasalRemaining", status.tbr.elapsedMinutes - status.tbr.durationMinutes)
+                extendedJson.put("TempBasalStart", dateUtil.dateAndTimeString(status.tbr.startedAt(date.millis)))
+                extendedJson.put("TempBasalRemaining", status.tbr.remainingMinutes)
             }
             extendedJson.put("BaseBasalRate", baseBasalRate.cU)
             try {
@@ -272,7 +270,7 @@ class ApexPumpPlugin @Inject constructor(
             pumpJson.put("status", statusJson)
             pumpJson.put("extended", extendedJson)
             pumpJson.put("reservoir", status.reservoirLevel.toInt())
-            pumpJson.put("clock", dateUtil.toISOString(now))
+            pumpJson.put("clock", dateUtil.toISOString(date.millis))
         } catch (e: JSONException) {
             aapsLogger.error(LTag.PUMP, "Unhandled exception: $e")
         }
@@ -369,7 +367,8 @@ class ApexPumpPlugin @Inject constructor(
             val deviation = DoseStepSize.Apex.getStepSizeForAmount(profileBasal) * 0.8
             val diff = abs(pumpBasal - profileBasal)
             if (diff > deviation) {
-                aapsLogger.info(LTag.PUMP, "Profiles are not same ($diff > $deviation): profile[${String.format("%02d", i / 2)}:${String.format("%02d", (i % 2) * 30)}] $profileBasal != pump[$i] $pumpBasal")
+                val time = String.format(Locale.ROOT, "%02d:%02d", i / 2, (i % 2) * 30)
+                aapsLogger.info(LTag.PUMP, "Profiles are not same ($diff > $deviation): profile[$time] $profileBasal != pump[$i] $pumpBasal")
                 return false
             }
         }
@@ -585,6 +584,8 @@ class ApexPumpPlugin @Inject constructor(
                 ApexDoubleKey.MaxBasal,
                 ApexDoubleKey.MaxBolus,
                 ApexBooleanKey.LogInsulinChange,
+                ApexBooleanKey.RefillJournal,
+                ApexBooleanKey.ShadowV4,
                 ApexBooleanKey.LogBatteryChange,
                 ApexBooleanKey.HideSerial,
                 ApexBooleanKey.EnableExperimentalControl,

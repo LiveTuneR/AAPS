@@ -17,10 +17,12 @@ import app.aaps.core.interfaces.rx.collectResilient
 import app.aaps.core.interfaces.rx.events.EventWearDataToMobile
 import app.aaps.core.interfaces.rx.events.EventWearToMobile
 import app.aaps.core.interfaces.rx.weardata.EventData
+import app.aaps.core.interfaces.rx.weardata.StepWindows
 import app.aaps.core.interfaces.sharedPreferences.SP
 import app.aaps.shared.impl.weardata.ZipWatchfaceFormat
 import app.aaps.wear.R
 import app.aaps.wear.events.EventWearPreferenceChange
+import app.aaps.wear.events.EventWearSendFailed
 import app.aaps.wear.heartrate.HeartRateListener
 import app.aaps.wear.interaction.menus.MainMenuActivity
 import app.aaps.wear.watchfaces.WatchFacePushHelper
@@ -47,6 +49,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** Activity is periodic. Never send it to the last known phone after it went offline. */
+internal class WearActivityLink {
+    data class Destination(val node: String, val batch: Boolean)
+
+    private val active = AtomicReference<Destination?>()
+    val current get() = active.get()
+
+    fun received(node: String, batch: Boolean? = null) {
+        active.updateAndGet { old -> Destination(node, batch ?: (old?.node == node && old.batch)) }
+    }
+
+    fun discovered(before: Destination?, node: String?) {
+        // A message received while querying Play services is newer than the capability snapshot.
+        active.compareAndSet(before, node?.let { Destination(it, before?.node == it && before.batch) })
+    }
+}
 
 class DataLayerListenerServiceWear : WearableListenerService() {
 
@@ -76,7 +97,7 @@ class DataLayerListenerServiceWear : WearableListenerService() {
         injectMetroMembers(this)
         super.onCreate()
         startForegroundService()
-        handler.post { updateTranscriptionCapability() }
+        handler.post(refreshCapability)
         // scope is Main.immediate, which is the right lifetime. The two sends observed on io and talk
         // to the Data Layer, so those bodies go back to IO; the preference one observed on main and
         // touches the listeners, so it stays where the collector is.
@@ -110,7 +131,8 @@ class DataLayerListenerServiceWear : WearableListenerService() {
 
     override fun onCapabilityChanged(p0: CapabilityInfo) {
         super.onCapabilityChanged(p0)
-        handler.post { updateTranscriptionCapability() }
+        handler.removeCallbacks(refreshCapability)
+        handler.post(refreshCapability)
         aapsLogger.debug(LTag.WEAR, "onCapabilityChanged:  ${p0.name} ${p0.nodes.joinToString(", ") { it.displayName + "(" + it.id + ")" }}")
     }
 
@@ -131,6 +153,7 @@ class DataLayerListenerServiceWear : WearableListenerService() {
                 // went into the log file on every sync, and the type is logged by its handler anyway.
                 aapsLogger.debug(LTag.WEAR, "onMessageReceived: ${messageEvent.data.size}")
                 val command = EventData.deserialize(String(messageEvent.data))
+                activityLink.received(messageEvent.sourceNodeId, (command as? EventData.Preferences)?.acceptsStepWindows)
                 rxBus.send(command.also { it.sourceNodeId = messageEvent.sourceNodeId })
                 // Use this sender
                 transcriptionNodeId = messageEvent.sourceNodeId
@@ -138,6 +161,7 @@ class DataLayerListenerServiceWear : WearableListenerService() {
             }
 
             rxDataPath -> {
+                activityLink.received(messageEvent.sourceNodeId)
                 aapsLogger.debug(LTag.WEAR, "onMessageReceived: ${messageEvent.data.size}")
                 ZipWatchfaceFormat.loadCustomWatchface(messageEvent.data, "", false)?.let {
                     val command = EventData.ActionSetCustomWatchface(it.cwfData)
@@ -185,10 +209,18 @@ class DataLayerListenerServiceWear : WearableListenerService() {
 
     private fun updateHeartRateListener() {
         if (sp.getBoolean(R.string.key_heart_rate_sampling, false)) {
-            if (heartRateListener == null) {
+            if (heartRateListener?.isDisposed != false) {
+                heartRateListener?.let { disposable.remove(it) }
                 heartRateListener = HeartRateListener(
                     this, aapsLogger, sp, aapsSchedulers
-                ).also { hrl -> disposable += hrl }
+                ).also { hrl ->
+                    hrl.sendHeartRate = { sample ->
+                        activityLink.current?.let { phone ->
+                            if (!hrl.isDisposed && serviceJobActive()) sendMessage(rxPath, sample.serialize(), phone.node)
+                        }
+                    }
+                    disposable += hrl
+                }
             }
         } else {
             heartRateListener?.let { hrl ->
@@ -200,10 +232,24 @@ class DataLayerListenerServiceWear : WearableListenerService() {
 
     private fun updateStepsCountListener() {
         if (sp.getBoolean(R.string.key_steps_sampling, false)) {
-            if (stepCountListener == null) {
+            if (stepCountListener?.isDisposed != false) {
+                stepCountListener?.let { disposable.remove(it) }
                 stepCountListener = StepCountListener(
                     this, aapsLogger, aapsSchedulers
-                ).also { scl -> disposable += scl }
+                ).also { scl ->
+                    // This foreground service already owns the listener. Avoid starting it again
+                    // for each duration. Pin capability and transmission to the same receiving node.
+                    scl.onSample = { sample ->
+                        val phone = activityLink.current
+                        if (phone != null && !scl.isDisposed && serviceJobActive()) {
+                            if (phone.batch) sendMessage(rxPath, sample.serialize(), phone.node)
+                            else StepWindows.expand(sample).forEach {
+                                sendMessage(rxPath, it.serialize(), phone.node)
+                            }
+                        }
+                    }
+                    disposable += scl
+                }
             }
         } else {
             stepCountListener?.let { scl ->
@@ -225,14 +271,29 @@ class DataLayerListenerServiceWear : WearableListenerService() {
         manager.createNotificationChannel(serviceChannel)
     }
 
-    private var transcriptionNodeId: String? = null
+    @Volatile private var transcriptionNodeId: String? = null
+    internal val activityLink = WearActivityLink()
+    private val refreshCapability = Runnable {
+        try {
+            updateTranscriptionCapability()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (failure: Exception) {
+            // A failed lookup isn't a confirmed disconnect. Keep the route until the next event.
+            aapsLogger.warn(LTag.WEAR, "Capability lookup failed: ${failure.javaClass.simpleName}")
+        }
+    }
+    private fun serviceJobActive() = scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true
 
     private fun updateTranscriptionCapability() {
+        val before = activityLink.current
         val capabilityInfo: CapabilityInfo = Tasks.await(
-            capabilityClient.getCapability(PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
+            capabilityClient.getCapability(PHONE_CAPABILITY, CapabilityClient.FILTER_REACHABLE), 10, TimeUnit.SECONDS
         )
         aapsLogger.debug(LTag.WEAR, "Nodes: ${capabilityInfo.nodes.joinToString(", ") { it.displayName + "(" + it.id + ")" }}")
-        pickBestNodeId(capabilityInfo.nodes)?.let { transcriptionNodeId = it }
+        val selected = pickBestNodeId(capabilityInfo.nodes)
+        activityLink.discovered(before, selected)
+        selected?.let { transcriptionNodeId = it }
         aapsLogger.debug(LTag.WEAR, "Selected node: $transcriptionNodeId")
     }
 
@@ -262,17 +323,31 @@ class DataLayerListenerServiceWear : WearableListenerService() {
         }
     }
 
-    private fun sendMessage(path: String, data: String?) {
-        transcriptionNodeId?.also { nodeId ->
-            aapsLogger.debug(LTag.WEAR, "sendMessage: $path $data")
+    private fun sendMessage(path: String, data: String?, destination: String? = transcriptionNodeId) {
+        destination?.also { nodeId ->
+            aapsLogger.debug(LTag.WEAR, "sendMessage: $path ${data?.length ?: 0} characters")
             messageClient
                 .sendMessage(nodeId, path, data?.toByteArray() ?: byteArrayOf()).apply {
                     addOnSuccessListener { }
                     addOnFailureListener {
                         aapsLogger.debug(LTag.WEAR, "sendMessage:  $path failure $it")
+                        reportSendFailure(data)
                     }
                 }
-        } ?: aapsLogger.debug(LTag.WEAR, "sendMessage: Ignoring message. No node selected.")
+        } ?: run {
+            aapsLogger.debug(LTag.WEAR, "sendMessage: Ignoring message. No node selected.")
+            reportSendFailure(data)
+        }
+    }
+
+    /**
+     * Tells the watch app that a request or a ✓ of the wearer did not leave the watch, so the wearer gets an
+     * error at once and does not wait for the time limit. Other messages (heart rate, steps, data requests) have
+     * nobody who waits for an answer.
+     */
+    private fun reportSendFailure(data: String?) {
+        val payload = data?.let { runCatching { EventData.deserialize(it) }.getOrNull() } ?: return
+        if (payload.needsAnswerOfPhone() || payload.isConfirmOfWearer()) rxBus.send(EventWearSendFailed(payload))
     }
 
     private fun sendMessage(path: String, data: ByteArray) {

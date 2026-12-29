@@ -23,11 +23,22 @@ class Converters {
 
     private val json = Json
 
+    // Unknown metadata from a newer exporter must not invalidate an entire history query.
+    // Never invent a bolus/TBR type, a running mode, a glucose unit or a target reason.
+    private inline fun <reified E : Enum<E>> metadata(name: String?, unknown: E?): E? {
+        if (name == null) return null
+        return try {
+            enumValueOf<E>(name)
+        } catch (_: IllegalArgumentException) {
+            unknown
+        }
+    }
+
     @TypeConverter
     fun fromAction(action: Action?) = action?.name
 
     @TypeConverter
-    fun toAction(action: String?) = action?.let { Action.valueOf(it) }
+    fun toAction(action: String?) = metadata(action, Action.UNKNOWN)
 
     @TypeConverter
     fun fromSource(source: Sources?) = source?.name
@@ -60,7 +71,7 @@ class Converters {
     fun fromTrendArrow(trendArrow: GlucoseValue.TrendArrow?) = trendArrow?.name
 
     @TypeConverter
-    fun toTrendArrow(trendArrow: String?) = trendArrow?.let { GlucoseValue.TrendArrow.valueOf(it) }
+    fun toTrendArrow(trendArrow: String?) = metadata(trendArrow, GlucoseValue.TrendArrow.NONE)
 
     @TypeConverter
     fun fromSourceSensor(sourceSensor: GlucoseValue.SourceSensor?) = sourceSensor?.name
@@ -90,25 +101,25 @@ class Converters {
     fun fromTherapyEventType(therapyEventType: TherapyEvent.Type?) = therapyEventType?.name
 
     @TypeConverter
-    fun toTherapyEventType(therapyEventType: String?) = therapyEventType?.let { TherapyEvent.Type.valueOf(it) }
+    fun toTherapyEventType(therapyEventType: String?) = metadata(therapyEventType, TherapyEvent.Type.NONE)
 
     @TypeConverter
     fun fromTherapyEventLocation(therapyEventLocation: TherapyEvent.Location?) = therapyEventLocation?.name
 
     @TypeConverter
-    fun toTherapyEventLocation(therapyEventLocation: String?): TherapyEvent.Location? = therapyEventLocation?.let { TherapyEvent.Location.valueOf(it) }
+    fun toTherapyEventLocation(therapyEventLocation: String?) = metadata(therapyEventLocation, TherapyEvent.Location.NONE)
 
     @TypeConverter
     fun fromTherapyEventArrow(therapyEventArrow: TherapyEvent.Arrow?) = therapyEventArrow?.name
 
     @TypeConverter
-    fun toTherapyEventArrow(therapyEventArrow: String?): TherapyEvent.Arrow? = therapyEventArrow?.let { TherapyEvent.Arrow.valueOf(it) }
+    fun toTherapyEventArrow(therapyEventArrow: String?) = metadata(therapyEventArrow, TherapyEvent.Arrow.NONE)
 
     @TypeConverter
     fun fromGlucoseType(meterType: TherapyEvent.MeterType?) = meterType?.name
 
     @TypeConverter
-    fun toGlucoseType(meterType: String?) = meterType?.let { TherapyEvent.MeterType.valueOf(it) }
+    fun toGlucoseType(meterType: String?) = metadata<TherapyEvent.MeterType>(meterType, null)
 
     @TypeConverter
     fun fromGlucoseUnit(glucoseUnit: GlucoseUnit?) = glucoseUnit?.name
@@ -126,7 +137,7 @@ class Converters {
     fun fromAlgorithm(algorithm: APSResult.Algorithm?) = algorithm?.name
 
     @TypeConverter
-    fun toAlgorithm(algorithm: String?) = algorithm?.let { APSResult.Algorithm.valueOf(it) }
+    fun toAlgorithm(algorithm: String?) = metadata(algorithm, APSResult.Algorithm.UNKNOWN)
 
     // The profile blocks used to go through org.json, which exists only on Android. kotlinx writes the
     // same keys and reads either form; it differs only in printing a whole double as "1.0" where

@@ -17,13 +17,14 @@ class BasalCancelAction(
     private val rh: TextResolver,
     private val smsCommunicator: SmsCommunicator,
     private val sendSMSToAllNumbers: (Sms) -> Unit,
+    private val successStatusSuffix: () -> String,
     private val shortStatusBlocking: () -> String
 ) : SmsAction(pumpCommand = true) {
 
     override suspend fun run() {
         when (val result = masterActionExecutor.runSmsBatch(listOf(BatchAction.CancelTempBasal))) {
             is SmsBatchResult.Done    ->
-                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, rh.gs(SyncStrings.smscommunicator_tempbasal_canceled) + "\n" + shortStatusBlocking()))
+                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, rh.gs(SyncStrings.smscommunicator_tempbasal_canceled) + successStatusSuffix()))
 
             is SmsBatchResult.NotDone ->
                 smsCommunicator.sendSMS(Sms(receivedSms.phoneNumber, result.reply(rh.gs(SyncStrings.smscommunicator_tempbasal_cancel_failed), shortStatusBlocking)))

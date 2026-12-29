@@ -245,21 +245,30 @@ class MaintenanceViewModel(
 
     fun resetDatabases() {
         maintenanceAction("clearing databases") {
-            withContext(aapsIoDispatcher) {
-                persistenceLayer.clearDatabases()
-                for (plugin in activePlugin.getSpecificPluginsListByInterface(OwnDatabasePlugin::class)) {
-                    (plugin as OwnDatabasePlugin).clearAllTables()
+            val cleared = withContext(aapsIoDispatcher) {
+                iobCobCalculator.withIdleForDatabaseReset {
+                    try {
+                        persistenceLayer.clearDatabases()
+                    } finally {
+                        // Even a cancelled call can have committed its database transaction.
+                        iobCobCalculator.forgetClearedDatabase()
+                        overviewDataCache.reset()
+                    }
+                    for (plugin in activePlugin.getSpecificPluginsListByInterface(OwnDatabasePlugin::class)) {
+                        (plugin as OwnDatabasePlugin).clearAllTables()
+                    }
+                    nsClient.dataSyncSelector.resetToNextFullSync()
+                    dataSyncSelectorXdrip.resetToNextFullSync()
+                    pumpSync.connectNewPump()
                 }
-                nsClient.dataSyncSelector.resetToNextFullSync()
-                dataSyncSelectorXdrip.resetToNextFullSync()
-                pumpSync.connectNewPump()
-                overviewDataCache.reset()
-                iobCobCalculator.ads.reset()
-                iobCobCalculator.clearCache()
             }
+            if (!cleared) {
+                _events.emit(MaintenanceEvent.Error(rh.gs(CoreUiStrings.database_reset_busy)))
+                return@maintenanceAction
+            }
+            uel.log(Action.RESET_DATABASES, Sources.Maintenance)
             _events.emit(MaintenanceEvent.RecreateActivity)
         }
-        uel.log(Action.RESET_DATABASES, Sources.Maintenance)
     }
 
     // Export/Import
@@ -316,8 +325,8 @@ class MaintenanceViewModel(
             try {
                 if (info.hasCredentials) {
                     if (cloudDirectoryManager.testConnection()) {
-                        cloudDirectoryManager.setupCloudStorage()
-                        refreshExportConfig()
+                        if (cloudDirectoryManager.setupCloudStorage()) refreshExportConfig()
+                        else _events.emit(MaintenanceEvent.Error(rh.gs(CoreUiStrings.error)))
                         _cloudDirectoryState.value = CloudDirectoryState.Hidden
                     } else {
                         _cloudDirectoryState.value = CloudDirectoryState.Reauthorize
@@ -389,8 +398,8 @@ class MaintenanceViewModel(
                 _cloudDirectoryState.value = CloudDirectoryState.Hidden
                 _events.emit(MaintenanceEvent.LaunchBrowser(authUrl))
                 val authCode = cloudDirectoryManager.waitForAuthCode()
-                if (authCode != null && cloudDirectoryManager.completeAuth(authCode)) {
-                    cloudDirectoryManager.setupCloudStorage()
+                if (authCode != null && cloudDirectoryManager.completeAuth(authCode) &&
+                    cloudDirectoryManager.setupCloudStorage()) {
                     cloudDirectoryManager.enableAllCloudExport()
                     refreshExportConfig()
                     _events.emit(MaintenanceEvent.BringToForeground)

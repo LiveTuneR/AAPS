@@ -15,6 +15,7 @@ import androidx.glance.ExperimentalGlanceApi
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.runComposition
+import app.aaps.core.data.diagnostics.EnergyRuntimeCounters
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.widget.WidgetUpdater
@@ -32,8 +33,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -59,7 +58,7 @@ class WidgetUpdaterImpl(
     private val gate = ScreenOffGate()
 
     /** One render at a time: Glance does not allow two compositions for the same widget at once. */
-    private val renderMutex = Mutex()
+    private val queue = WidgetRenderQueue()
 
     /**
      * Runs one task at a time, so the composition and the frame that copies its tree never run at the
@@ -71,10 +70,21 @@ class WidgetUpdaterImpl(
     private val reportedSizes = mutableMapOf<Int, String>()
 
     init {
+        scope.launch {
+            queue.renderEach { reason ->
+                try {
+                    if (gate.request(isAnyDisplayOn())) drawAll(reason)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    aapsLogger.error(LTag.WIDGET, "Widget refresh failed", failure)
+                }
+            }
+        }
         displayManager.registerDisplayListener(
             object : DisplayManager.DisplayListener {
                 override fun onDisplayChanged(displayId: Int) {
-                    if (isAnyDisplayOn() && gate.displayTurnedOn()) runUpdate("DisplayOn")
+                    if (isAnyDisplayOn() && gate.displayTurnedOn()) queue.request("DisplayOn")
                 }
 
                 override fun onDisplayAdded(displayId: Int) {}
@@ -92,24 +102,21 @@ class WidgetUpdaterImpl(
 
     override fun update(from: String) {
         if (!gate.request(isAnyDisplayOn())) {
+            EnergyRuntimeCounters.add("widget.screenOff")
             aapsLogger.debug(LTag.WIDGET, "updateWidget $from held back, no display is on")
             return
         }
-        runUpdate(from)
+        queue.request(from)
     }
 
-    private fun runUpdate(from: String) {
-        scope.launch {
-            aapsLogger.debug(LTag.WIDGET, "updateWidget $from")
-            renderMutex.withLock {
-                render(AapsGlanceWidget())
-                render(BgGraphGlanceWidget())
-                render(CompactBgGlanceWidget())
-                render(GlucoseCircleGlanceWidget())
-            }
-            runCatching { triggerSmallWidgetUpdate() }
-                .onFailure { aapsLogger.error(LTag.WIDGET, "updateSmallWidget failed: ${it.message}", it) }
-        }
+    private suspend fun drawAll(from: String) {
+        aapsLogger.debug(LTag.WIDGET, "updateWidget $from")
+        EnergyRuntimeCounters.add("widget.drawPasses")
+        render(AapsGlanceWidget())
+        render(BgGraphGlanceWidget())
+        render(CompactBgGlanceWidget())
+        render(GlucoseCircleGlanceWidget())
+        triggerSmallWidgetUpdate()
     }
 
     /**

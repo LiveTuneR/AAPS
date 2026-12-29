@@ -64,7 +64,8 @@ class PostCalculationRunner(
         preparePredictions(data)
         if (isStopped()) return WorkOutcome.Stopped
 
-        data.signals.emitProgress(CalculationWorkflow.ProgressData.DRAW_FINAL, 100)
+        // A predictions-only refresh shares the live screen but does not own its progress.
+        if (data.runLoopAndWidgetPhase) data.signals.emitProgress(CalculationWorkflow.ProgressData.DRAW_FINAL, 100)
         return WorkOutcome.Success
     }
 

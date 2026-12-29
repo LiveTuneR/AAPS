@@ -18,7 +18,8 @@ class PumpCommand(private var data: ByteArray) {
     val type: Int get() = data[0].toUByte().toInt() // Should always be AA
     val length: Int get() = data[1].toUByte().toInt() // May be greater or less than packet length!
 
-    // Byte 2 - unused
+    // History replies use byte 2 for the declared record count.
+    val recordCount: Int get() = data[2].toUByte().toInt()
 
     val id: CommandId? get() = CommandId.entries.find { it.raw.toUByte() == data[3].toUByte() }
     val objectData: ByteArray get() = data.copyOfRange(4, realLength() - 2)

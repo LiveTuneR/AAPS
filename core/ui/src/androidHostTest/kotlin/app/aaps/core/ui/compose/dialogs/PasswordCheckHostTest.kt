@@ -3,6 +3,8 @@ package app.aaps.core.ui.compose.dialogs
 import android.content.Context
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -124,6 +126,22 @@ class PasswordCheckHostTest {
     }
 
     @Test
+    fun initialFocusIsRequestedAfterTheDialogTextFieldIsAttached() {
+        passwordCheck.publish(PasswordRequest.Query(TextRef.Literal("Test prompt"), false, {}, {}))
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
+    }
+
+    @Test
+    fun settingAPinFocusesOnlyTheFirstField() {
+        passwordCheck.publish(PasswordRequest.Set(TextRef.Literal("Test prompt"), true, { _, _ -> }, {}))
+        compose.waitForIdle()
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].assertIsFocused()
+        fields[1].assertIsNotFocused()
+    }
+
+    @Test
     fun queryAnyRequest_showsExplanationAndWarning() {
         passwordCheck.publish(
             PasswordRequest.QueryAny(
@@ -138,6 +156,7 @@ class PasswordCheckHostTest {
 
         compose.onNodeWithText("Password used to encrypt the file").assertIsDisplayed()
         compose.onNodeWithText("A wrong password fails the import").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertIsFocused()
     }
 
     private class FakePasswordCheck : PasswordCheck {

@@ -166,6 +166,9 @@ class AlarmNotificationManager(
      */
     private var unansweredAlarm: Intent? = null
     private val fullScreenLock = Any()
+    // The two scheduled operations, never the alarm clock's show intent or therapy jobs.
+    private var pendingWake: PendingIntent? = null
+    private var pendingLaunch: PendingIntent? = null
 
     /**
      * The channels, created once on first use rather than in an `init` block.
@@ -367,27 +370,25 @@ class AlarmNotificationManager(
             unansweredAlarm = intent
             try {
                 mgr.notify(NOTIFICATION_ID_FULL_SCREEN, notification)
-                aapsLogger.debug(LTag.NOTIFICATION, "Posted full-screen alarm: $title - $status")
+                aapsLogger.debug(LTag.NOTIFICATION, "Posted full-screen alarm")
             } catch (ex: SecurityException) {
                 // POST_NOTIFICATIONS revoked at runtime (Android 13+). The user's next return to
                 // ComposeMainActivity refreshes the global PermissionsSheet (onResume → refresh),
                 // which will surface the missing-permission state and offer to open Android settings.
                 aapsLogger.error(
                     LTag.NOTIFICATION,
-                    "Failed to post full-screen alarm \"$title\" — POST_NOTIFICATIONS likely revoked",
+                    "Failed to post full-screen alarm — POST_NOTIFICATIONS likely revoked",
                     ex
                 )
+            } catch (ex: RuntimeException) {
+                aapsLogger.error(LTag.NOTIFICATION, "Failed to post full-screen alarm card", ex)
             }
+
+            // Enqueue play and stop in the same order as notify and cancel. A quick acknowledgement
+            // used to race the play request and leave audio running after the card disappeared.
+            sound?.let { alarmSoundPlayer.play(it, AlarmSoundPlayer.OWNER_FULLSCREEN, postedAt) }
+            scheduleScreenWakeAndLaunch(pendingIntent)
         }
-
-        // Continuous looping/ramping audio so the alarm keeps sounding even if ErrorActivity never
-        // comes to the foreground (deferred past the channel one-shot via postedAt). Stopped by
-        // muteAllAlarms() / ErrorActivity acknowledge, both of which stop OWNER_FULLSCREEN.
-        sound?.let { alarmSoundPlayer.play(it, AlarmSoundPlayer.OWNER_FULLSCREEN, postedAt) }
-
-        // Screen-wake + activity launch (independent of the notification above, so it still runs even if
-        // POST_NOTIFICATIONS was revoked and mgr.notify threw).
-        scheduleScreenWakeAndLaunch(pendingIntent)
     }
 
     /**
@@ -429,7 +430,9 @@ class AlarmNotificationManager(
         )
         try {
             am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, show), wakeOp)
+            pendingWake = wakeOp
             am.setAlarmClock(AlarmManager.AlarmClockInfo(triggerAt, show), activityPendingIntent)
+            pendingLaunch = activityPendingIntent
         } catch (e: SecurityException) {
             // The permission was taken away between the check above and this call.
             aapsLogger.error(LTag.NOTIFICATION, "Exact alarms revoked - alarm rings, but the screen is not woken", e)
@@ -475,7 +478,7 @@ class AlarmNotificationManager(
                 mgr.notify(systemId, builder.build())
                 activeSoundKeys.add(notificationKey)
             }
-            aapsLogger.debug(LTag.NOTIFICATION, "Posted silent alarm key=$notificationKey: $title - $body")
+            aapsLogger.debug(LTag.NOTIFICATION, "Posted silent alarm key=$notificationKey")
         } catch (ex: SecurityException) {
             // POST_NOTIFICATIONS revoked at runtime (Android 13+) — see postFullScreenAlarm.
             aapsLogger.error(
@@ -494,8 +497,9 @@ class AlarmNotificationManager(
      */
     fun cancelSoundAlarm(notificationKey: Int) {
         val cancelled = synchronized(activeSoundKeys) {
-            if (activeSoundKeys.remove(notificationKey)) {
+            if (notificationKey in activeSoundKeys) {
                 mgr.cancel(SOUND_ID_OFFSET + notificationKey)
+                activeSoundKeys.remove(notificationKey)
                 true
             } else false
         }
@@ -520,19 +524,35 @@ class AlarmNotificationManager(
      */
     fun cancelAlarm() {
         synchronized(fullScreenLock) {
-            mgr.cancel(NOTIFICATION_ID_FULL_SCREEN)
             unansweredAlarm = null
+            // The player owns the loop independently of notification permission. Always
+            // dispatch stop, even if a platform service refuses to remove the card.
+            alarmSoundPlayer.stop(AlarmSoundPlayer.OWNER_FULLSCREEN)
+            tryCancel { mgr.cancel(NOTIFICATION_ID_FULL_SCREEN) }
+            for (operation in listOfNotNull(pendingWake, pendingLaunch)) {
+                tryCancel { (context.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(operation) }
+            }
+            pendingWake = null
+            pendingLaunch = null
         }
         synchronized(activeSoundKeys) {
-            activeSoundKeys.forEach { mgr.cancel(SOUND_ID_OFFSET + it) }
-            activeSoundKeys.clear()
+            val keys = activeSoundKeys.iterator()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                tryCancel {
+                    mgr.cancel(SOUND_ID_OFFSET + key)
+                    keys.remove()
+                }
+            }
         }
-        // Cancelling the notification does not silence the alarm. postFullScreenAlarm starts the
-        // looping sound itself, as OWNER_FULLSCREEN, and that playback belongs to AlarmSoundPlayer
-        // rather than to the notification - so it outlives the cancel unless it is stopped here.
-        // This is the only path Mute on the notification, the Wear snooze and onTerminate all reach,
-        // and none of them silenced the loop before (issue #5133).
-        alarmSoundPlayer.stop(AlarmSoundPlayer.OWNER_FULLSCREEN)
-        aapsLogger.debug(LTag.NOTIFICATION, "Cancelled all AAPS alarm notifications")
+        aapsLogger.debug(LTag.NOTIFICATION, "Requested alarm cancellation")
+    }
+
+    private inline fun tryCancel(action: () -> Unit) {
+        try {
+            action()
+        } catch (failure: RuntimeException) {
+            aapsLogger.error(LTag.NOTIFICATION, "Could not cancel an alarm operation", failure)
+        }
     }
 }

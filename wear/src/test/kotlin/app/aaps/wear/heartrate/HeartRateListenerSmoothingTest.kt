@@ -54,6 +54,12 @@ internal class HeartRateListenerSmoothingTest {
 
     private fun create(timestampMillis: Long): HeartRateListener {
         val ctx: Context = mock()
+        val manager: SensorManager = mock()
+        val sensor: Sensor = mock()
+        whenever(ctx.getSystemService(Context.SENSOR_SERVICE)).thenReturn(manager)
+        whenever(manager.getDefaultSensor(Sensor.TYPE_HEART_RATE)).thenReturn(sensor)
+        whenever(manager.registerListener(any<android.hardware.SensorEventListener>(), eq(sensor),
+            eq(SensorManager.SENSOR_DELAY_NORMAL))).thenReturn(true)
         whenever(
             aapsSchedulers.io.schedulePeriodicallyDirect(
                 any(), eq(60_000L), eq(60_000L), eq(TimeUnit.MILLISECONDS)
@@ -110,6 +116,7 @@ internal class HeartRateListenerSmoothingTest {
         val t2 = t1 + interval
         sendSensorEvent(listener, t1, 90)
         listener.send(t2)
+        verify(sp, org.mockito.kotlin.times(2)).getInt(R.string.key_heart_rate_smoothing, 1)
 
         assertThat(heartRates).containsExactly(
             ActionHeartRate(interval, t1, 90.0, device),

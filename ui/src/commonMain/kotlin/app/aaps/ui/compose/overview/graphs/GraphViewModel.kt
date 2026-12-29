@@ -171,22 +171,33 @@ class GraphViewModel(
         val effectivePredictions = if (showPredictions) predictions else emptyList()
         // Kept apart, because only one of the two may set the left edge. Predictions are future
         // points; a set holding nothing else has its minimum at roughly now.
-        val historyTimestamps = (bgReadings + bucketedData).map { it.timestamp }
-        val allTimestamps = historyTimestamps + effectivePredictions.map { it.timestamp }
+        // A bad epoch or a seconds/milliseconds mix must not create millions of axis ticks.
+        // Keep the historical page anchored at its own end, not at the live clock.
+        val now = dateUtil.now()
+        val anchor = cacheTimeRange?.toTime?.takeIf { it in 1..(now + 86_400_000L) } ?: now
+        val horizon = (anchor - 2 * 86_400_000L)..(anchor + 86_400_000L)
+        val historyTimestamps = buildList {
+            for (p in bgReadings) if (p.timestamp in horizon) add(p.timestamp)
+            for (p in bucketedData) if (p.timestamp in horizon) add(p.timestamp)
+        }
+        val allTimestamps = historyTimestamps + effectivePredictions.mapNotNull { it.timestamp.takeIf(horizon::contains) }
+        val window = cacheTimeRange?.takeIf {
+            it.fromTime in horizon && it.fromTime < it.toTime && it.toTime == anchor &&
+                (!showPredictions || it.endTime in anchor..horizon.last)
+        }
 
         // fullWindow takes the same branch as "no data at all": the axis is the calculated window,
         // not the extent of what happens to be in it. Without this a day whose readings start in the
         // evening gets an axis only as wide as those readings, and zooming out to the whole day then
         // leaves the readings squashed into a corner instead of filling the day.
         val range = if (allTimestamps.isEmpty() || fullWindow) {
-            cacheTimeRange?.let {
+            window?.let {
                 val upper = if (showPredictions) it.endTime else it.toTime
                 Pair(it.fromTime, upper)
             } ?: run {
                 // Clean DB: no data and no cached range (worker never ran) — fall back to the
                 // default window so the axis frame still renders instead of staying blank.
-                val now = dateUtil.now()
-                Pair(now - Constants.GRAPH_TIME_RANGE_HOURS * 3600_000L, now)
+                Pair(anchor - Constants.GRAPH_TIME_RANGE_HOURS * 3600_000L, anchor)
             }
         } else {
             // History only, never predictions - issue #5111. Predictions are future points, so when
@@ -200,10 +211,10 @@ class GraphViewModel(
             // With no history at all, the calculated window is the honest left edge: it is the same
             // 24 hours the branch above uses, so an empty graph keeps the axis it had.
             val minTime = historyTimestamps.minOrNull()
-                ?: cacheTimeRange?.fromTime
-                ?: (dateUtil.now() - Constants.GRAPH_TIME_RANGE_HOURS * 3600_000L)
+                ?: window?.fromTime
+                ?: (anchor - Constants.GRAPH_TIME_RANGE_HOURS * 3600_000L)
             val maxTime = allTimestamps.maxOrNull() ?: return@combine null
-            val cacheUpper = cacheTimeRange?.let { if (showPredictions) it.endTime else it.toTime }
+            val cacheUpper = window?.let { if (showPredictions) it.endTime else it.toTime }
             val effectiveMax = if (cacheUpper != null) maxOf(maxTime, cacheUpper) else maxTime
             Pair(minTime, effectiveMax)
         }
@@ -212,7 +223,7 @@ class GraphViewModel(
         // which input won, because the cure differs: `data` means a reading or a prediction reaches
         // past the cached range, `range` means the cached range is the wider of the two.
         aapsLogger.debug(LTag.UI) {
-            val cacheUpper = cacheTimeRange?.let { if (showPredictions) it.endTime else it.toTime }
+            val cacheUpper = window?.let { if (showPredictions) it.endTime else it.toTime }
             val dataMax = allTimestamps.maxOrNull()
             "Graph axis: to=${dateUtil.dateAndTimeAndSecondsString(range.second)} " +
                 "by=${if (!fullWindow && cacheUpper != null && dataMax != null && dataMax > cacheUpper) "data" else "range"} " +

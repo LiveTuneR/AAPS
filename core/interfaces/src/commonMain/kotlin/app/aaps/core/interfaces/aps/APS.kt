@@ -9,15 +9,19 @@ interface APS {
      */
     val algorithm: APSResult.Algorithm
 
+    /** Read this once when displaying a result next to its time. */
+    data class PublishedRun(val time: Long = 0, val result: APSResult? = null)
+    val publishedRun: PublishedRun
+
     /**
      * Result of last invocation
      */
-    val lastAPSResult: APSResult?
+    val lastAPSResult: APSResult? get() = publishedRun.result
 
     /**
      * Timestamp of last invocation
      */
-    val lastAPSRun: Long
+    val lastAPSRun: Long get() = publishedRun.time
 
     /**
      * Is APS actually using variable ISF calculation?

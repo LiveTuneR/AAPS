@@ -80,7 +80,7 @@ fun BasalProfileGraphCompose(
     // Check profile2Name is provided if profile2 is provided
     require(profile2?.let { profile2Name != null } ?: true)
 
-    LaunchedEffect(profile1, profile2) {
+    LaunchedEffect(profile1, profile2, profile1Name, profile2Name) {
         // Create data with points at each hour
         val basalValues1 = (0..24).map { hour ->
             profile1.getBasalTimeFromMidnight((hour.coerceAtMost(23)) * 60 * 60)
@@ -102,6 +102,7 @@ fun BasalProfileGraphCompose(
                 lineModel {
                     series(y = basalValues1)
                 }
+                extras { extraStore -> extraStore[LegendLabelKey] = emptyList() }
             }
         }
     }
@@ -162,7 +163,7 @@ fun BasalProfileGraphCompose(
                 legend = if (profile2 != null) {
                     rememberHorizontalLegend(
                         items = { extraStore ->
-                            extraStore[LegendLabelKey].forEachIndexed { index, label ->
+                            extraStore.getOrNull(LegendLabelKey).orEmpty().forEachIndexed { index, label ->
                                 add(
                                     LegendItem(
                                         if (index == 0) legendIcon1 else legendIcon2,

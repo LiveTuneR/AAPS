@@ -1,5 +1,6 @@
 package app.aaps.wear.comm
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -8,7 +9,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.LocaleList
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.localbroadcastmanager.content.LocalBroadcastManager
@@ -40,10 +43,14 @@ import app.aaps.wear.complications.CobIconComplication
 import app.aaps.wear.complications.CobIobComplication
 import app.aaps.wear.complications.CwfAmbientBgComplication
 import app.aaps.wear.complications.CwfAmbientStatusComplication
+import app.aaps.wear.complications.InsulinNowComplication
 import app.aaps.wear.complications.IobDetailedComplication
 import app.aaps.wear.complications.IobIconComplication
 import app.aaps.wear.complications.LongStatusComplication
 import app.aaps.wear.complications.LongStatusFlippedComplication
+import app.aaps.wear.complications.OverviewCobComplication
+import app.aaps.wear.complications.OverviewIobComplication
+import app.aaps.wear.complications.ReservoirComplication
 import app.aaps.wear.complications.RunningModeComplication
 import app.aaps.wear.complications.SgvComplication
 import app.aaps.wear.complications.SgvComplicationExt1
@@ -51,9 +58,12 @@ import app.aaps.wear.complications.SgvComplicationExt2
 import app.aaps.wear.complications.SgvLargeComplication
 import app.aaps.wear.complications.TargetComplication
 import app.aaps.wear.complications.UploaderBatteryComplication
+import app.aaps.wear.complications.circle.GlucoseCircleAmbientComplication
+import app.aaps.wear.complications.circle.GlucoseCircleComplication
 import app.aaps.wear.data.ComplicationDataRepository
 import app.aaps.wear.alarm.PhoneAlarmWatch
 import app.aaps.wear.eatreminder.EatReminderWatch
+import app.aaps.wear.events.EventWearSendFailed
 import app.aaps.wear.interaction.WatchfaceConfigurationActivity
 import app.aaps.wear.interaction.actions.AcceptActivity
 import app.aaps.wear.interaction.actions.ContactingMasterActivity
@@ -96,6 +106,28 @@ class DataHandlerWear(
     // Coroutine scope for DataStore operations
     private val dataStoreScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val progressLock = Any()
+    private val progressHandler by lazy { Handler(Looper.getMainLooper()) }
+    private var dismissProgress: Runnable? = null
+    private var progressChannelLocales: LocaleList? = null
+
+    /**
+     * Follows a request of the watch until the phone answers it, see [needsAnswerOfPhone]. A slow answer shows the
+     * spinner, and no answer shows an error.
+     */
+    private val phoneAnswerWait = PhoneAnswerWait(
+        scope = dataStoreScope,
+        slowAfter = PHONE_ANSWER_SLOW,
+        timeout = PHONE_ANSWER_TIMEOUT,
+        // The answer of the master has the same slow way back to the watch as the first answer of the phone
+        workLimit = PHONE_ANSWER_TIMEOUT,
+        // The watch still waits: this spinner must not tell "unknown" before the error of the wait
+        onSlow = { ContactingMasterActivity.show(context, PHONE_ANSWER_TIMEOUT + PHONE_SPINNER_MARGIN) },
+        onTimeout = {
+            aapsLogger.debug(LTag.WEAR, "No answer from the phone in $PHONE_ANSWER_TIMEOUT")
+            showWatchError(R.string.phone_no_answer)
+        }
+    )
 
     init {
         setupBus()
@@ -123,6 +155,49 @@ class DataHandlerWear(
             }
     }
 
+    /**
+     * Shows the confirm screen or the error screen for [action]. The phone sends the action, or the watch makes
+     * one itself when the phone does not answer.
+     */
+    private fun showConfirmAction(action: EventData.ConfirmAction) {
+        // A confirm screen that still waits after its ✓ got its answer with this error. A page that only shows
+        // data is no such answer.
+        if (action.returnCommand is EventData.Error) AcceptActivity.phoneAnswered()
+        // The resolving terminal (master-authored lines, or an error) arrived → dismiss the "contacting master"
+        // spinner if one is up (prepare round-trip finished), then show the confirm/error screen.
+        ContactingMasterActivity.dismiss()
+        context.startActivity(Intent(context, AcceptActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtras(
+                Bundle().also { bundle ->
+                    bundle.putString(DataLayerListenerServiceWear.KEY_TITLE, action.title)
+                    bundle.putString(DataLayerListenerServiceWear.KEY_MESSAGE, action.message)
+                    bundle.putString(DataLayerListenerServiceWear.KEY_ACTION_DATA, action.returnCommand?.serialize())
+                    if (action.lines.isNotEmpty()) {
+                        bundle.putStringArray(DataLayerListenerServiceWear.KEY_LINE_ROLES, action.lines.map { l -> l.role }.toTypedArray())
+                        bundle.putStringArray(DataLayerListenerServiceWear.KEY_LINE_TEXTS, action.lines.map { l -> l.text }.toTypedArray())
+                    }
+                    bundle.putBoolean(DataLayerListenerServiceWear.KEY_IS_ERROR, action.returnCommand is EventData.Error)
+                    // The ✓ must NOT flash success — it shows the spinner + waits for the real commit terminal
+                    // ([RemoteDelivered] / error). False only when the phone sends no terminal for this action.
+                    bundle.putBoolean(DataLayerListenerServiceWear.KEY_DEFER_CONFIRM, action.deferConfirm)
+                    action.wizardDetail?.let { d ->
+                        bundle.putString(DataLayerListenerServiceWear.KEY_WIZARD_DETAIL, Json.encodeToString(EventData.WizardDetail.serializer(), d))
+                    }
+                }
+            )
+        })
+    }
+
+    /** Shows an error that the watch found itself, on the screen that shows the errors of the phone. */
+    private fun showWatchError(messageRes: Int) = showConfirmAction(
+        EventData.ConfirmAction(
+            title = context.getString(R.string.error),
+            message = context.getString(messageRes),
+            returnCommand = EventData.Error(System.currentTimeMillis())
+        )
+    )
+
     private fun setupBus() {
         onEvent<EventData.ActionPing> {
             rxBus.send(EventWearToMobile(EventData.ActionPong(System.currentTimeMillis(), Build.VERSION.SDK_INT)))
@@ -130,37 +205,40 @@ class DataHandlerWear(
             // watch last told it. The syncs in between only report a changed status.
             dataStoreScope.launch { watchFacePushHelper.reportStatus() }
         }
+        // A request that the phone must answer starts the wait for that answer. The answers below end it.
+        rxBus.toFlow(EventWearToMobile::class)
+            .collectResilient(dataStoreScope, aapsLogger, LTag.WEAR, start = CoroutineStart.UNDISPATCHED) {
+                if (it.payload.needsAnswerOfPhone()) phoneAnswerWait.start()
+            }
+        // The message did not leave the watch: the wearer gets the error at once, without the time limit
+        rxBus.toFlow(EventWearSendFailed::class)
+            .collectResilient(dataStoreScope, aapsLogger, LTag.WEAR, start = CoroutineStart.UNDISPATCHED) {
+                val payload = it.payload
+                when {
+                    // The phone never got the request, so no answer can come late
+                    payload.needsAnswerOfPhone() -> if (phoneAnswerWait.answered()) showWatchError(R.string.phone_send_failed_request)
+                    // Closes the confirm screen that waits, or the spinner
+                    payload.isConfirmOfWearer()  -> showWatchError(R.string.phone_send_failed_confirm)
+                }
+            }
         onEvent<EventData.ConfirmAction> {
-            // The resolving terminal (master-authored lines, or an error) arrived → dismiss the "contacting master"
-            // spinner if one is up (prepare round-trip finished), then show the confirm/error screen.
-            ContactingMasterActivity.dismiss()
-            context.startActivity(Intent(context, AcceptActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtras(
-                    Bundle().also { bundle ->
-                        bundle.putString(DataLayerListenerServiceWear.KEY_TITLE, it.title)
-                        bundle.putString(DataLayerListenerServiceWear.KEY_MESSAGE, it.message)
-                        bundle.putString(DataLayerListenerServiceWear.KEY_ACTION_DATA, it.returnCommand?.serialize())
-                        if (it.lines.isNotEmpty()) {
-                            bundle.putStringArray(DataLayerListenerServiceWear.KEY_LINE_ROLES, it.lines.map { l -> l.role }.toTypedArray())
-                            bundle.putStringArray(DataLayerListenerServiceWear.KEY_LINE_TEXTS, it.lines.map { l -> l.text }.toTypedArray())
-                        }
-                        bundle.putBoolean(DataLayerListenerServiceWear.KEY_IS_ERROR, it.returnCommand is EventData.Error)
-                        // CLIENT relay: the ✓ must NOT flash success — it shows the spinner + waits for the master's
-                        // real commit terminal ([RemoteDelivered] / error). False on a master (instant local success).
-                        bundle.putBoolean(DataLayerListenerServiceWear.KEY_DEFER_CONFIRM, it.deferConfirm)
-                        it.wizardDetail?.let { d ->
-                            bundle.putString(DataLayerListenerServiceWear.KEY_WIZARD_DETAIL, Json.encodeToString(EventData.WizardDetail.serializer(), d))
-                        }
-                    }
-                )
-            })
+            if (phoneAnswerWait.mayShow(it)) showConfirmAction(it)
+            // Late: the watch already told the wearer that the phone did not answer, or it took another
+            // confirmation for this request. A second screen with a ✓ could give a second dose.
+            else aapsLogger.debug(LTag.WEAR, "Dropped a confirmation that the watch did not wait for: ${it.title}")
         }
         onEvent<EventData.ContactingMaster> {
-            ContactingMasterActivity.show(context)
+            // The phone is a client and now asks its master, for a request or for a ✓. The spinner has its own
+            // time limit. A message that belongs to neither is late: the wearer already got an error for that
+            // request, and a spinner now would stay, because the confirmation that follows is dropped.
+            val forRequest = phoneAnswerWait.phoneWorks()
+            if (forRequest || AcceptActivity.waitsForPhone()) ContactingMasterActivity.show(context)
+            else aapsLogger.debug(LTag.WEAR, "Ignored a late ContactingMaster")
         }
         onEvent<EventData.RemoteDelivered> {
-            // A deferred (relayed) commit was APPLIED on the master → dismiss the spinner + show the success animation.
+            // A deferred commit was APPLIED on the master → close the confirm screen that waits after its ✓, dismiss
+            // the spinner + show the success animation.
+            AcceptActivity.phoneAnswered()
             ContactingMasterActivity.dismiss()
             context.startActivity(
                 Intent(context, ConfirmationActivity::class.java).apply {
@@ -177,15 +255,17 @@ class DataHandlerWear(
         onEvent<EventData.AlarmStopped> { phoneAlarmWatch.clear() }
         onEvent<EventData.OpenLoopRequest> { handleOpenLoopRequest(it) }
         onEvent<EventData.OpenSettings> {
-            // The Display screen holds the settings of the code-based faces. With the complications
-            // face installed through Watch Face Push nothing there is the wearer's, so the phone's
+            // The Display screen holds the settings of the code-based faces. With a built-in face
+            // installed through Watch Face Push nothing there is the wearer's, so the phone's
             // button opens the main settings menu instead, from which every screen is reachable
             val target =
-                if (watchFacePushHelper.isSupported() && watchFacePushHelper.selectedFace == PushedFace.WFS) PreferenceMenuActivity::class.java
+                if (watchFacePushHelper.isSupported() && watchFacePushHelper.selectedFace != PushedFace.CWF) PreferenceMenuActivity::class.java
                 else WatchfaceConfigurationActivity::class.java
             context.startActivity(Intent(context, target).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
         }
         onEvent<EventData.ActionProfileSwitchOpenActivity> { event ->
+            phoneAnswerWait.answered()
+            ContactingMasterActivity.dismiss()
             context.startActivity(Intent(context, ProfileSwitchActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtras(Bundle().also { bundle ->
@@ -196,7 +276,7 @@ class DataHandlerWear(
         }
         onEvent<EventData.BolusProgress> { handleBolusProgress(it) }
         onEvent<EventData.Status>(detail = { " dataset=${it.dataset} iob=${it.iobSum} cob=${it.cob}" }) {
-            // The temp target tile shows its Cancel button only while a temp target runs. Only the
+            // The Cancel button of the temp target tile can be used only while a temp target runs. Only the
             // own dataset counts; the tile cannot cancel a temp target on an external instance.
             if (it.dataset == 0) {
                 val tempTargetActive = it.tempTargetDuration >= 0
@@ -298,6 +378,15 @@ class DataHandlerWear(
                 TileService.getUpdater(context).requestUpdate(SceneTileService::class.java)
             }
         }
+        // Read by the temp target picker when it opens. No tile shows these presets.
+        onEvent<EventData.TempTargetPresetList> {
+            val serialized = it.serialize()
+            if (serialized != sp.getString(R.string.key_temp_target_presets, "")) {
+                sp.putString(R.string.key_temp_target_presets, serialized)
+                // The temp target tile can show a preset of this list by its name
+                TileService.getUpdater(context).requestUpdate(TempTargetTileService::class.java)
+            }
+        }
         onEvent<EventData.ActiveSceneState>(detail = { " active=${it.active}" }) {
             val serialized = it.serialize()
             if (serialized != sp.getString(R.string.key_active_scene_state, "")) {
@@ -345,14 +434,28 @@ class DataHandlerWear(
         }
     }
 
-    private fun handleBolusProgress(bolusProgress: EventData.BolusProgress) {
+    internal fun handleBolusProgress(bolusProgress: EventData.BolusProgress) = synchronized(progressLock) {
+        // All progress cards use one notification ID. A completion timer belongs only to
+        // its own card, even when the next operation arrives inside the five-second delay.
+        dismissProgress?.let { progressHandler.removeCallbacks(it) }
+        dismissProgress = null
+        val notificationManager = NotificationManagerCompat.from(context)
+        val progressId = DataLayerListenerServiceWear.BOLUS_PROGRESS_NOTIF_ID
+        // The phone sends an empty terminal frame to clear a cancelled or failed operation.
+        // Do not turn that protocol marker into a visible "100%" card.
+        if (bolusProgress.percent == 100 && bolusProgress.status.isEmpty()) {
+            notificationManager.cancel(progressId)
+            notificationManager.cancel(DataLayerListenerServiceWear.CONFIRM_NOTIF_ID)
+            return@synchronized
+        }
         // The vibration comes from the channel (see createBolusProgressChannels)
         val vibrate = sp.getBoolean("vibrateOnBolus", true)
 
-        createBolusProgressChannels()
-        val cancelIntent = Intent(context, DataLayerListenerServiceWear::class.java)
-        cancelIntent.action = DataLayerListenerServiceWear.INTENT_CANCEL_BOLUS
-        val cancelPendingIntent = PendingIntent.getService(context, 0, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val locales = context.resources.configuration.locales
+        if (progressChannelLocales != locales) {
+            createBolusProgressChannels()
+            progressChannelLocales = locales
+        }
         val notificationBuilder: NotificationCompat.Builder =
             NotificationCompat.Builder(
                 context,
@@ -361,17 +464,34 @@ class DataHandlerWear(
                 .setSmallIcon(R.drawable.ic_icon)
                 .setContentTitle(context.getString(R.string.bolus_progress))
                 .setContentText("${bolusProgress.percent}% - ${bolusProgress.status}")
-                .setSubText(context.getString(R.string.press_to_cancel))
-                .setContentIntent(cancelPendingIntent)
                 .setPriority(NotificationCompat.PRIORITY_MAX)
                 .setOnlyAlertOnce(true)
+        if (bolusProgress.percent < 100) {
+            val cancelIntent = Intent(context, DataLayerListenerServiceWear::class.java)
+            cancelIntent.action = DataLayerListenerServiceWear.INTENT_CANCEL_BOLUS
+            val cancelPendingIntent = PendingIntent.getService(context, 0, cancelIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            notificationBuilder
+                .setSubText(context.getString(R.string.press_to_cancel))
+                .setContentIntent(cancelPendingIntent)
                 .addAction(R.drawable.ic_cancel, context.getString(R.string.cancel_bolus), cancelPendingIntent)
-        val notificationManager = NotificationManagerCompat.from(context)
-        notificationManager.notify(DataLayerListenerServiceWear.BOLUS_PROGRESS_NOTIF_ID, notificationBuilder.build())
-        notificationManager.cancel(DataLayerListenerServiceWear.CONFIRM_NOTIF_ID) // multiple watch setup
-        if (bolusProgress.percent == 100) {
-            scheduleDismissBolusProgress(5)
         }
+        val posted = postNotification(notificationManager, progressId, notificationBuilder.build())
+        notificationManager.cancel(DataLayerListenerServiceWear.CONFIRM_NOTIF_ID) // multiple watch setup
+        if (!posted) {
+            notificationManager.cancel(progressId)
+        } else if (bolusProgress.percent == 100) {
+            val dismiss = object : Runnable {
+                override fun run() = synchronized(progressLock) {
+                    if (dismissProgress === this) {
+                        dismissProgress = null
+                        notificationManager.cancel(progressId)
+                    }
+                }
+            }
+            dismissProgress = dismiss
+            progressHandler.postDelayed(dismiss, 5_000L)
+        }
+        Unit
     }
 
     private fun createBolusProgressChannels() {
@@ -433,17 +553,22 @@ class DataHandlerWear(
         }
         val resultPendingIntent = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         builder = builder.setContentIntent(resultPendingIntent)
-        val mNotificationManager = context.getSystemService(WearableListenerService.NOTIFICATION_SERVICE) as NotificationManager
-        // mId allows you to update the notification later on.
-        mNotificationManager.notify(DataLayerListenerServiceWear.CHANGE_NOTIF_ID, builder.build())
+        postNotification(NotificationManagerCompat.from(context), DataLayerListenerServiceWear.CHANGE_NOTIF_ID, builder.build())
     }
 
-    @Suppress("SameParameterValue")
-    private fun scheduleDismissBolusProgress(seconds: Int) {
-        Thread {
-            SystemClock.sleep(seconds * 1000L)
-            NotificationManagerCompat.from(context).cancel(DataLayerListenerServiceWear.BOLUS_PROGRESS_NOTIF_ID)
-        }.start()
+    private fun postNotification(manager: NotificationManagerCompat, id: Int, notification: Notification): Boolean {
+        if (!manager.areNotificationsEnabled()) {
+            aapsLogger.warn(LTag.WEAR, "Watch notifications disabled")
+            return false
+        }
+        return try {
+            manager.notify(id, notification)
+            true
+        } catch (_: SecurityException) {
+            // Permission may be revoked after checking. Do not retry the underlying action.
+            aapsLogger.warn(LTag.WEAR, "Watch notification permission denied")
+            false
+        }
     }
 
     /**
@@ -467,6 +592,12 @@ class DataHandlerWear(
             // behind the value drawn in the face itself.
             CwfAmbientBgComplication::class.java,
             CwfAmbientStatusComplication::class.java,
+            // Overview face: the BG circle picture, its ambient reading and insulin now
+            GlucoseCircleComplication::class.java,
+            GlucoseCircleAmbientComplication::class.java,
+            InsulinNowComplication::class.java,
+            OverviewIobComplication::class.java,
+            OverviewCobComplication::class.java,
             // Long status complications (show detailed glucose + status info)
             LongStatusComplication::class.java,
             LongStatusFlippedComplication::class.java,
@@ -487,6 +618,7 @@ class DataHandlerWear(
             BrCobIobComplicationExt2::class.java,
             // Battery complication
             UploaderBatteryComplication::class.java,
+            ReservoirComplication::class.java,
             // Running mode complication
             RunningModeComplication::class.java
             // Note: WallpaperComplication is abstract, subclasses will auto-update

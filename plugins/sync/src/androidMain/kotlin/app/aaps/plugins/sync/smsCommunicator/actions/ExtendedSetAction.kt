@@ -22,6 +22,7 @@ class ExtendedSetAction(
     private val rh: TextResolver,
     private val smsCommunicator: SmsCommunicator,
     private val sendSMSToAllNumbers: (Sms) -> Unit,
+    private val successStatusSuffix: () -> String,
     private val shortStatusBlocking: () -> String
 ) : SmsAction(pumpCommand = true) {
 
@@ -31,7 +32,7 @@ class ExtendedSetAction(
             is SmsBatchResult.Done    -> {
                 var replyText = rh.gs(SyncStrings.smscommunicator_extended_set, insulin, durationMinutes)
                 if (config.APS) replyText += "\n" + rh.gs(InterfacesStrings.loopsuspended)
-                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, replyText + "\n" + shortStatusBlocking()))
+                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, replyText + successStatusSuffix()))
             }
 
             is SmsBatchResult.NotDone ->

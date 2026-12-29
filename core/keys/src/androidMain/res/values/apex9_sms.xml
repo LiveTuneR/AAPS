@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_sms_short_title">Short SMS confirmations</string>
+    <string name="apex9_sms_short_detail">Omit the extra pump status on success. Explicit status requests, failures and stopped boluses keep the usual details.</string>
+</resources>

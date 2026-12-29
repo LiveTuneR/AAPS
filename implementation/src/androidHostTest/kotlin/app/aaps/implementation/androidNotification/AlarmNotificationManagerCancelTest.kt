@@ -11,6 +11,7 @@ import app.aaps.core.interfaces.ui.UiInteraction
 import app.aaps.core.keys.interfaces.Preferences
 import org.junit.jupiter.api.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -50,6 +51,14 @@ class AlarmNotificationManagerCancelTest {
     fun cancellingTheAlarmStopsTheFullScreenAudio() {
         sut().cancelAlarm()
 
+        verify(alarmSoundPlayer).stop(AlarmSoundPlayer.OWNER_FULLSCREEN)
+    }
+
+    @Test
+    fun notificationServiceErrorCannotLeaveTheFullScreenPlayerRunning() {
+        doThrow(IllegalStateException("service unavailable")).whenever(notificationManager)
+            .cancel(AlarmNotificationManager.NOTIFICATION_ID_FULL_SCREEN)
+        sut().cancelAlarm()
         verify(alarmSoundPlayer).stop(AlarmSoundPlayer.OWNER_FULLSCREEN)
     }
 

@@ -39,6 +39,12 @@ internal class HeartRateListenerTest {
 
     private fun create(timestampMillis: Long): HeartRateListener {
         val ctx: Context = mock()
+        val manager: SensorManager = mock()
+        val sensor: Sensor = mock()
+        whenever(ctx.getSystemService(Context.SENSOR_SERVICE)).thenReturn(manager)
+        whenever(manager.getDefaultSensor(Sensor.TYPE_HEART_RATE)).thenReturn(sensor)
+        whenever(manager.registerListener(any<android.hardware.SensorEventListener>(), eq(sensor),
+            eq(SensorManager.SENSOR_DELAY_NORMAL))).thenReturn(true)
         whenever(
             aapsSchedulers.io.schedulePeriodicallyDirect(
                 any(), eq(60_000L), eq(60_000L), eq(TimeUnit.MILLISECONDS)
@@ -74,6 +80,26 @@ internal class HeartRateListenerTest {
         verifyNoInteractions(aapsSchedulers.cpu)
         verifyNoInteractions(aapsSchedulers.newThread)
         verify(schedule).dispose()
+    }
+
+    @Test
+    fun oldSamplesDoNotContinueToGenerateFreshHeartRateWhileTheSensorIsSilent() {
+        whenever(sp.getInt(R.string.key_heart_rate_smoothing, 1)).thenReturn(1)
+        val t = 1_798_000_020_000L
+        val listener = create(t)
+        fun sample(at: Long, received: Long, value: Float) = listener.onSensorChanged(
+            Sensor.TYPE_HEART_RATE, SensorManager.SENSOR_STATUS_ACCURACY_HIGH, received, floatArrayOf(value), at)
+        sample(t,t,80f)
+        listener.send(t+60_000L)
+        sample(t-10_000L,t+62_000L,123f)
+        listener.send(t+120_000L)
+        listener.send(t+180_000L)
+        assertThat(heartRates).hasSize(1)
+        assertThat(listener.currentHeartRateBpm).isNull()
+        sample(t+180_000L,t+180_000L,90f)
+        listener.send(t+240_000L)
+        assertThat(heartRates.map { it.beatsPerMinute }).containsExactly(80.0,90.0).inOrder()
+        listener.dispose()
     }
 
     @Test

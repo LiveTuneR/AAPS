@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_meal_split">Immediate %1$d g · Extended %2$d g\nTotal %3$d g · Entered %4$d g</string>
+    <string name="apex9_food_open">Barcode and portion size</string>
+    <string name="apex9_food_title">Carbs in a serving</string>
+    <string name="apex9_food_close">Close calculator</string>
+    <string name="apex9_camera">Camera</string>
+    <string name="apex9_gallery">Gallery</string>
+    <string name="apex9_food_optional">Scan a barcode or type the values on the label.</string>
+    <string name="apex9_food_barcode">Barcode</string>
+    <string name="apex9_food_lookup">Look up</string>
+    <string name="apex9_food_privacy">Lookup sends only the code to Open Food Facts. The photo is processed on this device. Check the user-contributed ODbL data against the label.</string>
+    <string name="apex9_food_bad_scan">Could not read the code. Check camera access or type the code.</string>
+    <string name="apex9_food_missing">Product not found. Enter values manually.</string>
+    <string name="apex9_food_incomplete">No unambiguous per‑100 g or per‑100 ml value. Check the label.</string>
+    <string name="apex9_food_busy">Request limit reached. Try later or enter values manually.</string>
+    <string name="apex9_food_offline">Lookup unavailable. Manual entry still works.</string>
+    <string name="apex9_food_label">Nutrition label</string>
+    <string name="apex9_food_name">Product</string>
+    <string name="apex9_food_unit">Which unit is used on the label?</string>
+    <string name="apex9_food_g">g</string>
+    <string name="apex9_food_ml">ml</string>
+    <string name="apex9_food_density">Carbs, g per 100 %1$s</string>
+    <string name="apex9_food_amount">Amount, %1$s</string>
+    <string name="apex9_food_dry">For dry product values use the weight before cooking.</string>
+    <string name="apex9_food_add">Add another ingredient</string>
+    <string name="apex9_food_undo">Back to previous ingredient</string>
+    <string name="apex9_food_remove">Remove ingredient %1$d</string>
+    <string name="apex9_food_part">%1$d. %2$s · %3$s %4$s, %5$s g per 100 %4$s</string>
+    <string name="apex9_food_recipe">Finished dish</string>
+    <string name="apex9_food_yield">Total cooked weight, g</string>
+    <string name="apex9_food_share">My serving, g</string>
+    <string name="apex9_food_invalid">Check both weights. A serving cannot exceed the full dish.</string>
+    <string name="apex9_food_check">I checked the label, units and amount</string>
+    <string name="apex9_food_total">About %1$d g carbs per serving</string>
+    <string name="apex9_food_replace">Replace %1$d g with %2$d g</string>
+    <string name="apex9_food_draft">Open in editor</string>
+    <string name="apex9_food_edit">Only the carb field will change. Review the value in the wizard.</string>
+    <string name="apex9_food_size_limit">Outside the input range. Check the amount.</string>
+</resources>

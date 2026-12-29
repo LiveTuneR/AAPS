@@ -1,6 +1,5 @@
 package app.aaps.wear.interaction.actions
 
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -16,6 +15,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,7 +30,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.wear.activity.ConfirmationActivity
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
 import androidx.wear.compose.material3.HorizontalPageIndicator
@@ -47,10 +46,9 @@ import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.wear.R
 import app.aaps.wear.data.ComplicationData
 import app.aaps.wear.data.ComplicationDataRepository
-import app.aaps.wear.di.WearMetroActivity
 import dev.zacsweers.metro.Inject
 
-class CarbActivity : WearMetroActivity() {
+class CarbActivity : RequestDialogActivity() {
 
     @Inject lateinit var rxBus: RxBus
     @Inject lateinit var preferences: Preferences
@@ -67,7 +65,7 @@ class CarbActivity : WearMetroActivity() {
 
         setContent {
             MaterialTheme {
-                var carbs by remember { mutableStateOf(0.0) }
+                var carbs by remember { mutableDoubleStateOf(0.0) }
                 val pagerState = rememberPagerState(pageCount = { 2 })
                 // Mirror the phone Carbs dialog (issue #4637): a negative entry may remove at most the carbs
                 // currently on board, taken from the last Status pushed by the phone (unknown → 0, no removal).
@@ -111,13 +109,7 @@ class CarbActivity : WearMetroActivity() {
 
     private fun confirmCarbs(carbs: Int) {
         rxBus.send(EventWearToMobile(ActionECarbsPreCheck(carbs, 0, 0)))
-        startActivity(
-            Intent(this, ConfirmationActivity::class.java).apply {
-                putExtra(ConfirmationActivity.EXTRA_ANIMATION_TYPE, ConfirmationActivity.SUCCESS_ANIMATION)
-                putExtra(ConfirmationActivity.EXTRA_MESSAGE, getString(R.string.action_ecarb_confirmation))
-            }
-        )
-        finish()
+        waitForAnswer()
     }
 }
 
@@ -154,7 +146,7 @@ private fun CarbConfirmScreen(carbs: Int, onConfirm: () -> Unit) {
             Icon(
                 painter = painterResource(R.drawable.ic_confirm),
                 contentDescription = stringResource(R.string.confirm),
-                tint = ConfirmGreen,
+                tint = confirmTint(confirmationSent),
                 modifier = Modifier.fillMaxSize()
             )
         }

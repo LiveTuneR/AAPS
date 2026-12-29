@@ -24,6 +24,9 @@ internal class SyncedList<T> {
 
     fun addAll(payload: Collection<T>): Boolean = lock.withLock { items.addAll(payload) }
 
+    /** A cancelled drain must leave its unwritten suffix ahead of newer arrivals. */
+    fun prepend(payload: List<T>) = lock.withLock { items.addAll(0, payload) }
+
     fun isEmpty(): Boolean = lock.withLock { items.isEmpty() }
 
     /**

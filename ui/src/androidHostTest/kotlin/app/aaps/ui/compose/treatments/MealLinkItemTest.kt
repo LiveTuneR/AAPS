@@ -1,6 +1,8 @@
 package app.aaps.ui.compose.treatments
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
@@ -95,9 +97,34 @@ class MealLinkItemTest {
         compose.onNodeWithText(notes, useUnmergedTree = true).assertIsDisplayed()
     }
 
-    private fun show(mealLink: MealLink) {
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun extendedCarbsKeepTheirDurationAtLargeFontSize() {
+        val carbs = CA(timestamp = now, duration = T.mins(180).msecs(), amount = 104.0,
+            notes = "Meal estimate, ingredients and serving size", ids = inNsAndPumpHistory)
+        show(MealLink(carbs = carbs), fontScale = 1.6f)
+        assertIconsKeepTheirWidth()
+        compose.onNodeWithText("180 min", useUnmergedTree = true).assertIsDisplayed()
+        assertThat(lineCount("180 min")).isEqualTo(1)
+        assertThat(lineCount("21:33")).isEqualTo(1)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun largeBolusTextDoesNotReduceTimeAndTypeToOneLetterPerLine() {
+        val bolus = BS(timestamp = now - T.mins(30).msecs(), amount = 3.6, type = BS.Type.NORMAL,
+            ids = inNsAndPumpHistory, iCfg = olderInsulin)
+        show(MealLink(bolus = bolus), fontScale = 1.6f)
+        assertIconsKeepTheirWidth()
+        assertThat(lineCount("Meal Bolus")).isEqualTo(1)
+        assertThat(lineCount("21:33")).isEqualTo(1)
+        compose.onNodeWithText(olderInsulin.insulinLabel, useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    private fun show(mealLink: MealLink, fontScale: Float = 1f) {
         compose.setContent {
             CompositionLocalProvider(
+                LocalDensity provides Density(LocalDensity.current.density, fontScale),
                 LocalPreferences provides preferences,
                 LocalDateUtil provides dateUtil
             ) {
@@ -127,7 +154,7 @@ class MealLinkItemTest {
     private fun lineCount(text: String): Int {
         val layouts = mutableListOf<TextLayoutResult>()
         val getLayout = compose.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
-        getLayout.action?.invoke(layouts)
+        assertThat(getLayout.action?.invoke(layouts)).isTrue()
         return layouts.single().lineCount
     }
 }

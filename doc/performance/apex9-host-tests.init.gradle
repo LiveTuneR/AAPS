@@ -1,0 +1,40 @@
+// For host tests only. Never use for assemble: the three Watch Face Push APKs are
+// validated and embedded by the ordinary (separate) release build.
+gradle.beforeProject { project ->
+    if (project.path == ':wear') {
+        project.pluginManager.withPlugin('com.android.application') {
+            def components = project.extensions.getByName('androidComponents')
+            components.beforeVariants(components.selector().withBuildType('release')) { variant ->
+                if (variant.name == 'fullRelease') variant.hostTests['UnitTest'].enable = true
+            }
+        }
+    }
+}
+
+// Configure after the task's own configuration action. Excluding the task outright leaves
+// AGP's generated assets provider unreadable when mergeFull*Assets evaluates it.
+gradle.projectsEvaluated {
+    def wear = gradle.rootProject.findProject(':wear')
+    if (wear == null) return // buildSrc or an included build
+    // Cover the shared client and pump-control debug tests too. All real release
+    // builds run without this host-only script.
+    wear.tasks.names.findAll { it ==~ /embed.+WatchFace/ }.each { name ->
+        wear.tasks.named(name).configure { task ->
+            task.enabled = false
+            task.wfsApkDir.setFrom([])
+            task.cwfApkDir.setFrom([])
+            task.overviewApkDir.setFrom([])
+            task.validatorClasspath.setFrom([])
+            task.outputDir.set(wear.layout.buildDirectory.dir("host-test-empty-assets/${name}"))
+        }
+    }
+}
+
+gradle.taskGraph.whenReady { graph ->
+    def packaging = graph.allTasks.findAll { task ->
+        task.name ==~ /(?:package|install|bundle(?!Lib)|assemble).*?(?:Release|Debug|AndroidTest)/ ||
+            task.name in ['install', 'assemble', 'bundle'] ||
+            task.class.name.contains('PackageApplication')
+    }
+    if (!packaging.empty) throw new GradleException("Host tests cannot build or install packages: ${packaging*.path}")
+}

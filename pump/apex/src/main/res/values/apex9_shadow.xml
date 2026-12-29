@@ -1,0 +1,28 @@
+<resources>
+    <string name="apex_shadow_choice">Apex V4 · compare delivery (Shadow)</string>
+    <string name="apex_shadow_summary">Read daily counters on idle heartbeats for protocols 4.11 and 4.12 in Auto. Extra Bluetooth traffic. Local CSV covering seven UTC dates. No changes to therapy.</string>
+    <string name="apex_shadow_title">V4 · observation only</string>
+    <string name="apex_shadow_wait">Waiting for two comparable readings</string>
+    <string name="apex_shadow_baseline">First reading recorded</string>
+    <string name="apex_shadow_last">Basal, last interval</string>
+    <string name="apex_shadow_pending">Waiting for bolus records to agree</string>
+    <string name="apex_shadow_missing">Incomplete or ambiguous AAPS history</string>
+    <string name="apex_shadow_clock">Pump clock or time change</string>
+    <string name="apex_shadow_reset">New baseline after a gap or counter reset</string>
+    <string name="apex_shadow_busy">Pump busy or query interrupted</string>
+    <string name="apex_shadow_invalid">No usable daily counters</string>
+    <string name="apex_shadow_status">Daily counters changed since status</string>
+    <string name="apex_shadow_unsupported">Requires automatic firmware detection and a supported protocol (4.11 or 4.12)</string>
+    <string name="apex_shadow_error">Comparison unavailable</string>
+    <string name="apex_shadow_session">Session · Intervals %1$d · %2$d min · Deferred attempts %3$d</string>
+    <string name="apex_shadow_values">V4 %1$.4f U  ·  Apex9 %2$.4f U  ·  Δ %3$+.4f U</string>
+    <string name="apex_shadow_totals">Basal during compared intervals only</string>
+    <string name="apex_shadow_max">Largest absolute difference per interval %1$.4f U</string>
+    <string name="apex_shadow_storage">Some observations could not be saved</string>
+    <string name="apex_shadow_save">Save comparison CSV</string>
+    <string name="apex_shadow_saved">Comparison CSV saved</string>
+    <string name="apex_shadow_details">No delivery decisions use these data. The CSV contains times and insulin amounts.</string>
+    <string name="apex_shadow_bolus">Bolus difference %1$+.4f U · provisional</string>
+    <string name="apex_shadow_confirmed">Boluses during these intervals · %1$.4f U matched</string>
+    <string name="apex_shadow_unsettled">Attempts with a bolus mismatch · %1$d. See CSV for details.</string>
+</resources>

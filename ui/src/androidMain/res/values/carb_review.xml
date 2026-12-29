@@ -13,6 +13,11 @@
     <string name="review_index">%1$d / %2$d</string>
     <string name="review_event">%1$s  ·  %2$s g</string>
     <string name="review_extended">Extended carbs</string>
+    <string name="review_extended_window">Extended carbs · %1$d min</string>
+    <string name="review_later_extended">%1$s · separate extended carb entry · %2$s g over %3$d min</string>
+    <string name="review_peak_time">Highest available reading at %1$s</string>
+    <string name="review_peak_archive">Highest available reading at %1$s · Lumi archive</string>
+    <string name="review_smb_first">First SMB record at %1$s · records in the first hour %2$d</string>
     <string name="review_overlap">Another carb entry follows in this window. It may refer to a different event.</string>
     <string name="review_units">Sensor glucose, %1$s</string>
     <string name="review_start">At entry</string>

@@ -85,8 +85,6 @@ class AutotuneCoreZoneTest : TestBaseWithProfile() {
                 originalCustomizedName = "Test",
                 originalTimeshift = 0,
                 originalPercentage = 100,
-                originalDuration = 0,
-                originalEnd = 0,
                 iCfg = iCfg
             ),
             activePlugin
@@ -94,7 +92,7 @@ class AutotuneCoreZoneTest : TestBaseWithProfile() {
         val previous = ATProfile(preferences, profileUtil, dateUtil, rh, { profileStoreProvider() }, aapsLogger).with(profile, iCfg)
         val pump = ATProfile(preferences, profileUtil, dateUtil, rh, { profileStoreProvider() }, aapsLogger).with(profile, iCfg)
 
-        val tuned = AutotuneCore(preferences, autotuneFS).tuneAllTheThings(prep, previous, pump)
+        val tuned = checkNotNull(AutotuneCore(preferences, autotuneFS).tuneAllTheThings(prep, previous, pump))
 
         val report = StringBuilder()
         report.append("isf=${tuned.isf} ic=${tuned.ic}\n")

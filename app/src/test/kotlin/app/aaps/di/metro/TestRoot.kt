@@ -12,6 +12,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import org.mockito.Answers
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
+import java.io.File
 
 /**
  * There is nothing to stub: the graph builds everything.
@@ -21,7 +23,7 @@ import org.mockito.kotlin.mock
  * cannot be created on their own - which is the point of the restructure, and is why the constraints
  * and source graph tests live in this module rather than beside their graphs.
  */
-fun testRoot(): AppRootGraph {
+fun testRoot(privateDirectory: File? = null): AppRootGraph {
     // The app's store needs the Keystore and real files. A map stands in for them, not a mock: the store
     // lives for the whole test run, and Mockito clears its mocks after each test. See MapKeyValueStore.
     AndroidStorage.useForTests(MapKeyValueStore())
@@ -30,9 +32,15 @@ fun testRoot(): AppRootGraph {
     // which fails as `ClassCastException ... cannot be cast to Job` from inside the graph. Unconfined so
     // anything launched runs on the calling thread and no test has to wait for it.
     val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+    val context = mock<Context>(defaultAnswer = Answers.RETURNS_MOCKS)
+    if (privateDirectory != null) {
+        // Drivers with durable journals build real File children. A mocked File has a null path.
+        whenever(context.filesDir).thenReturn(File(privateDirectory, "files").apply { mkdirs() })
+        whenever(context.cacheDir).thenReturn(File(privateDirectory, "cache").apply { mkdirs() })
+    }
     return createGraphFactory<AppRootGraph.Factory>().create(
         scope,
-        mock<Context>(defaultAnswer = Answers.RETURNS_MOCKS),
+        context,
         // Nothing in a plain-JVM graph test injects members or opens the database, and no test wants a
         // forced external option or an emulated pump - these are the inert values for all four.
         mock<MetroMemberInjector>(defaultAnswer = Answers.RETURNS_MOCKS),

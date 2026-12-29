@@ -76,7 +76,8 @@ class SensitivityAAPSPlugin(
             aapsLogger.error("No profile")
             return AutosensResult()
         }
-        if (ads.autosensDataTable.size() < 4) {
+        val table = ads.autosensDataTable
+        if (table.size() < 4) {
             aapsLogger.debug(LTag.AUTOSENS, "No autosens data available. lastDataTime=" + ads.lastDataTime(dateUtil))
             return AutosensResult()
         }
@@ -85,20 +86,16 @@ class SensitivityAAPSPlugin(
             aapsLogger.debug(LTag.AUTOSENS, "No autosens data available. toTime: " + dateUtil.dateAndTimeString(toTime) + " lastDataTime: " + ads.lastDataTime(dateUtil))
             return AutosensResult()
         }
-        val deviationsArray: MutableList<Double> = ArrayList()
+        val deviationsArray = ArrayDeque<Double>()
         val pastSensitivity = StringBuilder()
-        // start the scan at the detection window instead of walking the whole table on every call
-        var index = firstIndexAtOrAfter(ads.autosensDataTable, toTime - hoursForDetection * 60 * 60 * 1000L)
-        while (index < ads.autosensDataTable.size()) {
-            val autosensData = ads.autosensDataTable.valueAt(index)
-            if (autosensData.time < fromTime) {
-                index++
-                continue
-            }
-            if (autosensData.time > toTime) {
-                index++
-                continue
-            }
+        // The workflow scans its private copy, keyed by observation time. Read the locked
+        // property and time zone once for this window, including the lower boundary marker.
+        val cutoff = toTime - hoursForDetection * 60 * 60 * 1000L
+        val zone = SystemTimeZone.current()
+        var index = firstIndexAtOrAfter(table, maxOf(fromTime, cutoff))
+        while (index < table.size()) {
+            val autosensData = table.valueAt(index)
+            if (autosensData.time > toTime) break
 
             // reset deviations after site change
             if (siteChanges.isTherapyEventEvent5minBack(autosensData.time)) {
@@ -115,10 +112,10 @@ class SensitivityAAPSPlugin(
 
             //set positive deviations to zero if bg < 80
             if (autosensData.bg < 80 && deviation > 0) deviation = 0.0
-            if (autosensData.validDeviation) if (autosensData.time > toTime - hoursForDetection * 60 * 60 * 1000L) deviationsArray.add(deviation)
-            if (deviationsArray.size > hoursForDetection * 60 / 5) deviationsArray.removeAt(0)
+            if (autosensData.validDeviation && autosensData.time > cutoff) deviationsArray.add(deviation)
+            if (deviationsArray.size > hoursForDetection * 60 / 5) deviationsArray.removeFirst()
             pastSensitivity.append(autosensData.pastSensitivity)
-            val secondsFromMidnight = MidnightTime.secondsFromMidnight(autosensData.time, SystemTimeZone.current())
+            val secondsFromMidnight = MidnightTime.secondsFromMidnight(autosensData.time, zone)
             if (secondsFromMidnight % 3600 < 2.5 * 60 || secondsFromMidnight % 3600 > 57.5 * 60) {
                 pastSensitivity.append("(").append((secondsFromMidnight / 3600.0).roundToInt()).append(")")
             }
@@ -128,11 +125,10 @@ class SensitivityAAPSPlugin(
         val sens = current.sens
         val ratioLimit = ""
         val sensResult: String
-        aapsLogger.debug(LTag.AUTOSENS, "Records: $index   $pastSensitivity")
+        aapsLogger.debug(LTag.AUTOSENS) { "Records: $index   $pastSensitivity" }
         deviations.sort()
         val percentile = Percentile.percentile(deviations, 0.50)
-        val basalOff = percentile * (60.0 / 5.0) / sens
-        val ratio = 1 + basalOff / profile.getMaxDailyBasal()
+        val ratio = checkedRatio(percentile, sens, profile.getMaxDailyBasal()) ?: return rejectInvalidInput()
         sensResult = when {
             percentile < 0 -> "Excess insulin sensitivity detected"
             percentile > 0 -> "Excess insulin resistance detected"
@@ -144,13 +140,8 @@ class SensitivityAAPSPlugin(
             ratio, current.cob, pastSensitivity.toString(), ratioLimit,
             sensResult, deviationsArray.size
         )
-        aapsLogger.debug(
-            LTag.AUTOSENS, "Sensitivity to: "
-                + dateUtil.dateAndTimeString(toTime) +
-                " ratio: " + output.ratio
-                + " mealCOB: " + current.cob
-        )
-        aapsLogger.debug(LTag.AUTOSENS, "Sensitivity to: deviations " + deviations.contentToString())
+        aapsLogger.debug(LTag.AUTOSENS) { "Sensitivity to: ${dateUtil.dateAndTimeString(toTime)} ratio: ${output.ratio} mealCOB: ${current.cob}" }
+        aapsLogger.debug(LTag.AUTOSENS) { "Sensitivity to: deviations " + deviations.contentToString() }
         return output
     }
 

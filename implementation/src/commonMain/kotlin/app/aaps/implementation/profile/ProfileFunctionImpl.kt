@@ -62,6 +62,8 @@ class ProfileFunctionImpl(
     // plain maps is the same thing without the JVM only types.
     val cacheLock = AapsLock()
     val cache = mutableMapOf<Long, EffectiveProfile>()
+    // Guarded by cacheLock. A database read never holds the lock across suspension.
+    private var cacheRevision = 0L
 
     // Dedup for the per-second [cache]. getEffectiveProfileSwitchActiveAt() deep-copies a brand-new EPS
     // (fresh block lists + Block objects, see EffectiveProfileSwitchExtension.fromDb) on every call, so
@@ -91,6 +93,7 @@ class ProfileFunctionImpl(
                     // the current-second entry stale and getProfile() would keep returning the old EPS.
                     val rounded = timestamp - timestamp % 1000
                     cacheLock.withLock {
+                        cacheRevision++
                         cache.keys.removeAll { key -> key >= rounded }
                         // An edited EPS keeps its id but changes content, so a stale canonical copy would be
                         // re-served on the next miss. Clear the whole map (not just changed ids): it rebuilds
@@ -136,8 +139,12 @@ class ProfileFunctionImpl(
         val profileSwitch = persistenceLayer.getEffectiveProfileSwitchActiveAt(time)
         if (profileSwitch != null) {
             profileName = if (customized) profileSwitch.originalCustomizedName else profileSwitch.originalProfileName
-            if (showRemainingTime && profileSwitch.originalDuration != 0L) {
-                profileName = rh.gs(InterfacesStrings.value_with_detail, profileName, dateUtil.untilString(profileSwitch.originalEnd, rh, withParentheses = false))
+            // The end is the requested switch's: the EPS has no duration
+            val temporary = if (showRemainingTime) persistenceLayer.getProfileSwitchActiveAt(time)?.takeIf { it.duration > 0 } else null
+            // Use one clock sample for the expiry check and the displayed countdown.
+            val remaining = temporary?.let { it.end - dateUtil.now() }
+            if (remaining != null && remaining > 0) {
+                profileName = rh.gs(InterfacesStrings.value_with_detail, profileName, dateUtil.timeFrameString(remaining, rh, withParentheses = false))
             }
         }
         return profileName
@@ -151,6 +158,7 @@ class ProfileFunctionImpl(
         // stale canonical copy (DIA 0.0 sentinel) stays pinned for the whole session. Clear both maps, then
         // rebuild the synchronous mirror from the now-healed DB (after the clear, so it can't re-read stale).
         cacheLock.withLock {
+            cacheRevision++
             cache.clear()
             canonicalEps.clear()
         }
@@ -165,53 +173,41 @@ class ProfileFunctionImpl(
         // Until then activePlugin.activeAPS is null, and ProfileSealed takes the APS when it is built, so
         // a profile from that time keeps aps = null for good. The cache below then handed it out after
         // init too, and a wizard calculation with it crashed on "APS not defined" at start.
-        if (!config.appInitialized) return null
         val rounded = time - time % 1000
-        // Clear cache after longer use
-        cacheLock.withLock {
-            if (cache.keys.size > 30000) {
-                cache.clear()
-                canonicalEps.clear()
-                aapsLogger.debug("Profile cache cleared")
-            }
-            if (cache.containsKey(rounded)) {
-                return cache[rounded]
-            }
-        }
-        val ps = persistenceLayer.getEffectiveProfileSwitchActiveAt(time)
-        if (ps != null) {
-            cacheLock.withLock {
-                // Reuse the first deep copy seen for this EPS id; the throwaway copy from this DB read is
-                // dropped (GC'd) when a canonical entry already exists, so the window keeps a single copy.
-                val shared = canonicalEps.getOrPut(ps.id) { ps }
-                val sealed = ProfileSealed.EPS(shared, activePlugin)
-                cache.put(rounded, sealed)
-                return sealed
-            }
-        }
-        /*
-        // Commented out because it's not possible to simply take Pure profile
-        // because we don't know Insulin configuration for it
-
-        // In NSClient mode effective profile may not be received if older than 2 days
-        // Try to get it from device status
-        // Remove this code after switch to api v3
-        // ps == null
-        if (config.AAPSCLIENT) {
-            processedDeviceStatusData.pumpData?.activeProfileName?.let { activeProfile ->
-                profileRepository.profile.value?.getSpecificProfile(activeProfile)?.let { ap ->
-                    val sealed = ProfileSealed.Pure(ap, activePlugin)
-                    cacheLock.withLock {
-                        cache.put(rounded, sealed)
-                    }
-                    return sealed
+        repeat(2) {
+            val revision = cacheLock.withLock {
+                if (!config.appInitialized) return null
+                if (cache.size > 30000) {
+                    cache.clear()
+                    canonicalEps.clear()
+                    aapsLogger.debug("Profile cache cleared")
                 }
-
+                val cached = cache[rounded]
+                if (cached != null) {
+                    // Keep the snapshot already in use immutable. A subsequent lookup after
+                    // switching algorithms needs a new wrapper, not another database read.
+                    if (cached is ProfileSealed.EPS && cached.aps !== activePlugin.activeAPS) {
+                        val current = ProfileSealed.EPS(cached.value, activePlugin)
+                        cache[rounded] = current
+                        return current
+                    }
+                    return cached
+                }
+                cacheRevision
             }
-        }
-        */
-        cacheLock.withLock {
-            cache.remove(rounded)
+            val ps = persistenceLayer.getEffectiveProfileSwitchActiveAt(time)
+            cacheLock.withLock {
+                if (!config.appInitialized) return null
+                // A switch or repair completed during the database read. Retry once rather
+                // than put the invalidated row back. Concurrent misses must not remove a hit.
+                if (revision == cacheRevision) {
+                    if (ps == null) return null
+                    val shared = canonicalEps.getOrPut(ps.id) { ps }
+                    val current = ProfileSealed.EPS(shared, activePlugin)
+                    cache[rounded] = current
+                    return current
+                }
+            }
         }
         return null
     }
@@ -426,10 +422,10 @@ class ProfileFunctionImpl(
                 return null
             }
             // The running profile holds the basal with its percentage applied, so the switch is built from the store.
-            val remaining = if (running.originalDuration > 0) running.timestamp + running.originalDuration - now else 0L
+            // With no switch in force there is no duration to keep: the copy is permanent.
             written += buildProfileSwitch(
                 profileStore, running.originalProfileName, 0, running.originalPercentage, T.msecs(running.originalTimeshift).hours().toInt(), now, iCfg
-            )?.copy(duration = remaining.takeIf { it >= MIN_REMAINING_TO_COPY } ?: 0L)
+            )
                 ?: run {
                     whyNot(rh.gs(CoreUiStrings.notexists))
                     return null

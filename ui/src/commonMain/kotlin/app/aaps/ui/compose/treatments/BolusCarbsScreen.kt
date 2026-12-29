@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -246,10 +247,10 @@ internal fun MealLinkItem(
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Only this column has a weight, so it gets the width the type and the icons leave. Before,
-                        // a long insulin label took the width first and the icons got none (#5481).
+                        // Keep the icons in place. Wrap the type and amount as complete items before
+                        // a long translation, large font or selection checkbox can squeeze the timestamp.
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = dateUtil.timeString(bolus.timestamp),
                                     fontSize = 14.sp,
@@ -286,6 +287,17 @@ internal fun MealLinkItem(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+
+                                Text(
+                                    text = when (bolus.type) {
+                                        BS.Type.SMB     -> stringResource(CoreUiStrings.smb_shortname)
+                                        BS.Type.NORMAL  -> stringResource(CoreUiStrings.careportal_mealbolus)
+                                        BS.Type.PRIMING -> stringResource(CoreUiStrings.prime_fill)
+                                    },
+                                    modifier = Modifier.padding(start = 8.dp),
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
 
                             // Insulin label (when different from active). The running profile owns the
@@ -302,20 +314,6 @@ internal fun MealLinkItem(
                                 )
                             }
                         }
-
-                        // Bolus type — pre-migration text label (the legacy view showed "SMB" / "Meal Bolus" /
-                        // "Prime/Fill" here; a carbs icon on a normal/correction bolus was misleading).
-                        Text(
-                            text = when (bolus.type) {
-                                BS.Type.SMB     -> stringResource(CoreUiStrings.smb_shortname)
-                                BS.Type.NORMAL  -> stringResource(CoreUiStrings.careportal_mealbolus)
-                                BS.Type.PRIMING -> stringResource(CoreUiStrings.prime_fill)
-                            },
-                            modifier = Modifier.padding(start = 8.dp),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
 
                         if (bolus.ids.nightscoutId != null) {
                             Icon(
@@ -370,7 +368,7 @@ internal fun MealLinkItem(
                     ) {
                         // Only this column has a weight, so long notes can not push the icons out of the row (#5481)
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = dateUtil.timeString(carbs.timestamp),
                                     fontSize = 14.sp

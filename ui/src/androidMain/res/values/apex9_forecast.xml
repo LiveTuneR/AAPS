@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_fill_skipped">The selected supply changes were not recorded. If you changed them, check the history and record them separately.</string>
+    <string name="apex9_fill_unconfirmed">Recording the supply changes could not be confirmed. Check the history.</string>
+    <string name="apex9_open_cgm">Open CGM app</string>
+    <string name="apex9_cgm_title">Sensor app</string>
+    <string name="apex9_cgm_missing">No launchable Lumiflex, Juggluco, Sibionics or xDrip+ app found.</string>
+    <string name="apex9_cgm_failed">Could not open this app. Check that it is installed and available.</string>
+    <string name="apex9_watch">Watch · observation only</string>
+    <string name="apex9_bpm">Average %1$d bpm</string>
+    <string name="apex9_motion">Last step %1$s</string>
+    <string name="apex9_forecast">Why this SMB result?</string>
+    <string name="apex9_rise">CGM rise in 10 min</string>
+    <string name="apex9_sample">Input for this calculation</string>
+    <string name="apex9_minimum">Forecast minimum</string>
+    <string name="apex9_guard">Safety forecast</string>
+    <string name="apex9_end">Final forecast</string>
+    <string name="apex9_near">Scenarios from the calculation</string>
+    <string name="apex9_timing">The minimum may occur hours later. Only the columns have fixed times.</string>
+    <string name="apex9_help">COB includes active carbohydrates. UAM considers unannounced food. IOB reflects active insulin. These are scenarios. A request does not confirm delivery.</string>
+    <string name="apex9_inactive">SMB was not enabled for these inputs</string>
+    <string name="apex9_low">A fall was forecast</string>
+    <string name="apex9_delta">Glucose was changing too quickly</string>
+    <string name="apex9_iob">Active insulin limit reached</string>
+    <string name="apex9_interval">Waiting for the bolus interval</string>
+    <string name="apex9_step">Below the pump increment</string>
+    <string name="apex9_none_required">The calculation found no additional insulin requirement</string>
+    <string name="apex9_none">No SMB requested</string>
+    <string name="apex9_request">SMB requested, checks pending</string>
+    <string name="apex9_held">Request was zero after checks</string>
+    <string name="apex9_approved">SMB request passed checks</string>
+    <string name="apex9_adjusted">Request changed during checks</string>
+    <string name="apex9_partial">Active insulin limited this calculation</string>
+    <string name="apex9_limit">The single SMB limit was reached</string>
+    <string name="apex9_stamp">Calculation</string>
+    <string name="apex9_old">No current SMB forecast for this reading</string>
+    <string name="apex9_rise_help">Observation of consecutive CGM readings only. It does not change insulin delivery.</string>
+    <string name="apex9_minute">min</string>
+    <string name="apex9_before">SMB before checks</string>
+    <string name="apex9_after">SMB after checks</string>
+</resources>

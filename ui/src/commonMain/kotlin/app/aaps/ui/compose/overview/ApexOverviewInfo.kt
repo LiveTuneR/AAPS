@@ -5,9 +5,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aaps.core.data.diagnostics.PumpDiagnosticState
+import app.aaps.core.data.diagnostics.PumpDiagnosticState.Link
 import app.aaps.core.interfaces.aps.APSResult
+import app.aaps.core.interfaces.aps.MealInputTiming
+import app.aaps.core.interfaces.aps.mealInputTiming
 import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.aps.RT
+import app.aaps.core.interfaces.overview.SmbState
 import app.aaps.core.interfaces.pump.Pump
 import app.aaps.core.interfaces.pump.PumpDiagnostics
 import app.aaps.core.interfaces.pump.snapshotOrNull
@@ -31,14 +35,17 @@ data class ApexOverviewInfo(
     val smbRequestedUnit: String? = null,
     val isfBase: String? = null,
     val isfCurrent: String? = null,
-    val pumpConnected: Boolean? = null,
+    val pumpLink: Link? = null,
     val loopAgo: String? = null,
+    val loopDelayed: Boolean = false,
     val syncAgo: String? = null,
     val profilePercent: String? = null,
     val smbStatus: String? = null,
     val decisionAt: Long? = null,
     val sampledAt: Long? = null,
-    val diagnostics: PumpDiagnosticState? = null
+    val diagnostics: PumpDiagnosticState? = null,
+    val forecast: ForecastReview? = null,
+    val mealTiming: MealInputTiming? = null
 )
 
 internal inline fun <T> pumpDisplayValue(read: () -> T): T? = try {
@@ -49,6 +56,21 @@ internal inline fun <T> pumpDisplayValue(read: () -> T): T? = try {
     null
 }
 
+/** A time of last exchange is not evidence that the radio is currently connected.
+ * Medtrum returns true from isConnected() when there is no active patch. */
+internal fun currentPumpLink(pump: Pump?, initialized: Boolean?, cached: Link?): Link? {
+    if (pump == null) return null
+    if (initialized != true) return cached?.takeIf { it == Link.INCOMPATIBLE || it == Link.STOPPED }
+    if (cached != null) return cached
+    return pumpDisplayValue {
+        when {
+            pump.isConnected() -> Link.READY
+            pump.isConnecting() -> Link.CONNECTING
+            else -> Link.DISCONNECTED
+        }
+    }
+}
+
 internal data class OverviewDecision(
     val runAt: Long? = null,
     val at: Long? = null,
@@ -56,7 +78,9 @@ internal data class OverviewDecision(
     val baseMgdl: Double? = null,
     val currentMgdl: Double? = null,
     val requested: Double? = null,
-    val constrained: Double? = null
+    val constrained: Double? = null,
+    val forecast: ForecastReview? = null,
+    val mealTiming: MealInputTiming? = null
 )
 
 private fun Double?.positive() = this?.takeIf { it.isFinite() && it > 0.0 }
@@ -78,7 +102,8 @@ internal fun overviewDecision(run: Loop.LastRun?, now: Long): OverviewDecision {
     val current = result.variableSens.positive() ?: base?.takeIf { raw.sensitivityRatio == 1.0 }
     val requested = result.smb.nonNegative()?.takeIf { validSmb }
     val constrained = run.constraintsProcessed?.takeIf { it.date == at && it.algorithm == result.algorithm }?.smb.nonNegative()
-    return OverviewDecision(runAt, at, (input?.carb_ratio ?: auto?.carb_ratio).positive(), base, current, requested, constrained)
+    return OverviewDecision(runAt, at, (input?.carb_ratio ?: auto?.carb_ratio).positive(), base, current, requested, constrained,
+        forecastReview(result, raw, at, now, requested, constrained), result.mealInputTiming())
 }
 
 /** A zero request says nothing about eligibility. A positive processed request is not delivery. */
@@ -88,6 +113,20 @@ internal fun overviewSmbStatus(decision: OverviewDecision, enabled: Boolean, rec
     decision.requested == null || decision.requested <= 0.0 || decision.constrained == null -> null
     decision.constrained == 0.0 -> "BLOCKED"
     else -> "ON"
+}
+
+/** Use the same switch and last-loop state as the stock header and Wear. A pump reconciliation
+ * or a constrained request still takes precedence over a positive status. */
+internal fun overviewSmbStatus(decision: OverviewDecision, state: SmbState, reconciliation: Boolean): String =
+    when {
+        reconciliation -> "BLOCKED"
+        state != SmbState.ON -> state.name
+        else -> overviewSmbStatus(decision, enabled = true, reconciliation = false) ?: state.name
+    }
+
+internal fun delayedLoop(now: Long, since: Long?, lastRun: Long?): Boolean {
+    if (since == null || since !in 1..now || (lastRun != null && lastRun > now)) return false
+    return now - maxOf(since, lastRun ?: since) > 660_000L
 }
 
 @Composable
@@ -111,9 +150,10 @@ internal fun apexOverviewInfo(
     initialized: Boolean?,
     pumpDataTime: StateFlow<Long>?,
     pumpActivity: String?,
-    smbEnabled: Boolean
+    smbState: SmbState
 ): ApexOverviewInfo {
     val profile by vm.overviewProfile.collectAsStateWithLifecycle()
+    val mode by vm.overviewMode.collectAsStateWithLifecycle()
     val tick by graph.nowTimestamp.collectAsStateWithLifecycle()
     val predictions by graph.predictionsFlow.collectAsStateWithLifecycle()
     val sensitivity by chips.sensitivityUiState.collectAsStateWithLifecycle()
@@ -130,11 +170,11 @@ internal fun apexOverviewInfo(
     fun isf(mgdl: Double?) = mgdl?.let { decimal.to2Decimal(units.fromMgdlToUnits(it)) }
     val amount = decision?.requested?.let { decimal.to2Decimal(it) }
     val unit = if (amount != null) stringResource(CoreUiStrings.insulin_unit_shortname) else null
-    val connected = remember(pump, initialized, lastData, pumpActivity, tick) {
-        if (initialized == true) pumpDisplayValue { pump?.isConnected() } else null
-    }
-    val diagnostics = remember(pump, now) {
+    val diagnostics = remember(pump, initialized, now) {
         (pump as? PumpDiagnostics)?.snapshotOrNull()
+    }
+    val link = remember(pump, initialized, now, diagnostics) {
+        currentPumpLink(pump, initialized, diagnostics?.linkState)
     }
     return ApexOverviewInfo(
         cr = decision?.cr?.let { decimal.to2Decimal(it) },
@@ -143,14 +183,17 @@ internal fun apexOverviewInfo(
         smbRequestedUnit = unit,
         isfBase = isf(decision?.baseMgdl) ?: sensitivity.isfFrom.takeIf { decision != null && it.isNotBlank() },
         isfCurrent = isf(decision?.currentMgdl) ?: sensitivity.isfTo.takeIf { decision != null && it.isNotBlank() },
-        pumpConnected = connected,
+        pumpLink = link,
         loopAgo = ageLabel(now, latest.runAt),
+        loopDelayed = vm.config.APS && delayedLoop(now, mode?.takeIf { it.mode.isLoopRunning() }?.timestamp, latest.runAt),
         syncAgo = ageLabel(now, lastData),
         profilePercent = activeProfile?.percentage?.takeIf { it > 0 }?.let { "$it%" },
-        smbStatus = if (vm.config.APS) overviewSmbStatus(decision ?: OverviewDecision(), smbEnabled,
+        smbStatus = if (vm.config.APS) overviewSmbStatus(decision ?: OverviewDecision(), smbState,
             diagnostics?.bolusReconciliationRequired == true) else null,
         decisionAt = decision?.at,
+        mealTiming = decision?.mealTiming,
         sampledAt = now,
-        diagnostics = diagnostics
+        diagnostics = diagnostics,
+        forecast = decision?.forecast
     )
 }

@@ -17,6 +17,7 @@ import app.aaps.core.interfaces.notifications.NotificationLevel
 import app.aaps.core.interfaces.notifications.NotificationManager
 import app.aaps.core.interfaces.plugin.ActivePlugin
 import app.aaps.core.interfaces.profile.Profile
+import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.pump.BolusProgressData
 import app.aaps.core.interfaces.pump.DetailedBolusInfo
 import app.aaps.core.interfaces.pump.DetailedBolusInfoStorage
@@ -74,9 +75,17 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 class MedtrumService : MetroService(), MedtrumBleCallback {
@@ -98,6 +107,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
     @Inject lateinit var detailedBolusInfoStorage: DetailedBolusInfoStorage
     @Inject lateinit var dateUtil: DateUtil
     @Inject lateinit var ch: ConcentrationHelper
+    @Inject lateinit var profileFunction: ProfileFunction
     @Inject lateinit var bolusProgressData: BolusProgressData
 
     companion object {
@@ -113,8 +123,8 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
 
     private val mBinder: IBinder = LocalBinder()
 
-    private var currentState: State = IdleState()
-    private var mPacket: MedtrumPacket? = null
+    private val states = AtomicReference<State>(IdleState())
+    private val currentState: State get() = states.get()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -181,6 +191,24 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
                     TextRef.AndroidRes(R.string.pump_setting_failed))
             }
         }
+        // The maximums are set in U and the patch counts them in patch units.
+        // When the concentration changes, send them again with the new concentration.
+        // The first value is the one at start, so it is not sent.
+        profileFunction.runningICfg
+            .map { it?.concentration }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .drop(1)
+            .collectResilient(scope, aapsLogger, LTag.PUMP) { concentration ->
+                aapsLogger.debug(LTag.PUMP, "Concentration changed to $concentration, sending the maximums again")
+                medtrumPump.loadUserSettingsFromSP()
+                val r = commandQueue.setUserOptions()
+                if (medtrumPlugin.isInitialized() && !r.success) {
+                    notificationManager.post(
+                        NotificationId.PUMP_SETTINGS_FAILED,
+                        TextRef.AndroidRes(R.string.pump_setting_failed))
+                }
+            }
         medtrumPump.pumpStateFlow.collectResilient(scope, aapsLogger, LTag.PUMP) { pumpState ->
             handlePumpStateUpdate(pumpState)
         }
@@ -211,27 +239,34 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
         // The transport is one instance for the whole app and lives longer than this service. Without
         // this it kept the destroyed service as its callback (a leak) and could still call into it.
         bleTransport.setMedtrumCallback(null)
+        states.getAndSet(IdleState()).complete(false)
         scope.cancel()
+    }
+
+    private fun beginConnection(from: String): Boolean {
+        medtrumPump.connectionState = ConnectionState.CONNECTING
+        val started = bleTransport.connect(from, medtrumPump.pumpSN)
+        if (!started && isConnecting) medtrumPump.connectionState = ConnectionState.DISCONNECTED
+        return started
     }
 
     fun connect(from: String): Boolean {
         aapsLogger.debug(LTag.PUMP, "connect: called from: $from")
-        return when (currentState) {
-            is IdleState  -> {
-                medtrumPump.connectionState = ConnectionState.CONNECTING
-                bleTransport.connect(from, medtrumPump.pumpSN)
-            }
+        return when (val state = currentState) {
+            is IdleState  -> beginConnection(from)
 
             is ReadyState -> {
                 aapsLogger.error(LTag.PUMPCOMM, "Connect attempt when in ReadyState from: $from")
                 if (isConnected) {
                     aapsLogger.debug(LTag.PUMP, "connect: already connected")
                     true
+                } else if (medtrumPump.disconnectInProgress()) {
+                    // The queue owns retries. Do not start a parallel link or retry a therapy command.
+                    aapsLogger.debug(LTag.PUMP, "connect: previous link still closing")
+                    false
                 } else {
                     aapsLogger.debug(LTag.PUMP, "connect: not connected, resetting state and trying to connect")
-                    toState(IdleState())
-                    medtrumPump.connectionState = ConnectionState.CONNECTING
-                    bleTransport.connect(from, medtrumPump.pumpSN)
+                    transition(state, IdleState()) && beginConnection(from)
                 }
             }
 
@@ -246,7 +281,11 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
         return sendPacketAndGetResponse(PrimePacket(injector))
     }
 
-    fun startActivate(): Boolean {
+    /**
+     * @param concentration the concentration of the insulin in the new patch, from the insulin chosen in the
+     * patch wizard. Null when no insulin was chosen: then the concentration of the running profile is used.
+     */
+    fun startActivate(concentration: Double?): Boolean {
         val pumpProfile = runBlocking { pumpSync.expectedPumpState() }.profile ?: run {
             aapsLogger.error(LTag.PUMP, "startActivate: no requested profile, cannot activate patch")
             return false
@@ -255,7 +294,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.error(LTag.PUMP, "startActivate: failed to build basal byte array")
             return false
         }
-        return sendPacketAndGetResponse(ActivatePacket(injector, bytes))
+        return sendPacketAndGetResponse(ActivatePacket(injector, bytes, concentration ?: ch.concentration))
     }
 
     fun deactivatePatch(): Boolean {
@@ -274,7 +313,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
     }
 
     fun disconnect(from: String) {
-        medtrumPump.connectionState = ConnectionState.DISCONNECTING
+        medtrumPump.startDisconnect()
         bleTransport.disconnect(from)
     }
 
@@ -371,7 +410,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
 
     fun setUserSettings(): Boolean {
         rxBus.send(EventPumpStatusChanged(rh.gs(R.string.setting_pump_settings)))
-        return sendPacketAndGetResponse(SetPatchPacket(injector))
+        return sendPacketAndGetResponse(SetPatchPacket(injector, ch.concentration))
     }
 
     suspend fun setBolus(detailedBolusInfo: DetailedBolusInfo): Boolean {
@@ -381,6 +420,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
         // (bolusDone/bolusErrorReason stay below: canSetBolus reads bolusDone and sets bolusErrorReason on rejection.)
         medtrumPump.bolusAmountDelivered = 0.0
         medtrumPump.bolusStopped = false
+        medtrumPump.bolusStopConfirmed = false
         if (!canSetBolus()) return false
 
         val insulin = detailedBolusInfo.insulin
@@ -424,7 +464,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
 
         waitForBolusProgress()
 
-        if (medtrumPump.bolusStopped && (bolusProgressData.state.value?.delivered?.cU ?: 0.0) == 0.0) {
+        if (medtrumPump.stoppedBolusGaveNothing()) {
             // In this case we don't get a bolus end event, so need to remove all the stuff added previously
             val syncOk = pumpSync.syncBolusWithTempId(
                 timestamp = bolusStart,
@@ -538,8 +578,11 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
                 SystemClock.sleep(200)
             }
             aapsLogger.debug(LTag.PUMPCOMM, "bolusStop success: $success")
+            medtrumPump.bolusStopConfirmed = success
             medtrumPump.bolusStopped = true
         } else {
+            aapsLogger.warn(LTag.PUMPCOMM, "bolusStop: not connected, no cancel sent")
+            medtrumPump.bolusStopConfirmed = false
             medtrumPump.bolusStopped = true
         }
     }
@@ -836,16 +879,18 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
 
     override fun onDisconnected() {
         aapsLogger.debug(LTag.PUMPCOMM, "<<<<< onDisconnected")
-        currentState.onDisconnected()
+        val previous = states.getAndSet(IdleState())
+        medtrumPump.connectionState = ConnectionState.DISCONNECTED
+        previous.complete(false)
     }
 
     override fun onNotification(data: ByteArray) {
-        aapsLogger.debug(LTag.PUMPCOMM, "<<<<< onNotification ${data.contentToString()}")
+        aapsLogger.debug(LTag.PUMPCOMM, "<<<<< onNotification ${data.size} bytes")
         NotificationPacket(injector).handleNotification(data)
     }
 
     override fun onIndication(data: ByteArray) {
-        aapsLogger.debug(LTag.PUMPCOMM, "<<<<< onIndication ${data.contentToString()}")
+        aapsLogger.debug(LTag.PUMPCOMM, "<<<<< onIndication ${data.size} bytes")
         currentState.onIndication(data)
     }
 
@@ -872,81 +917,99 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
     /**
      * States are used to keep track of the communication and to guide the flow
      */
-    private fun toState(nextState: State) {
-        currentState = nextState
-        currentState.onEnter()
+    private fun transition(from: State, next: State): Boolean {
+        if (!states.compareAndSet(from, next)) return false
+        next.onEnter()
+        return true
     }
 
     private fun sendPacketAndGetResponse(packet: MedtrumPacket, timeout: Long = COMMAND_DEFAULT_TIMEOUT_SEC): Boolean {
-        var result = false
-        if (currentState is ReadyState) {
-            toState(CommandState())
-            mPacket = packet
-            mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            result = currentState.waitForResponse(timeout)
-            SystemClock.sleep(100)
-        } else {
-            aapsLogger.error(LTag.PUMPCOMM, "Send packet attempt when in state: $currentState")
+        val ready = currentState
+        val pending = CommandState(packet)
+        if (ready !is ReadyState || !transition(ready, pending)) {
+            aapsLogger.error(LTag.PUMPCOMM, "No ready Medtrum session for this command")
+            return false
         }
+        try {
+            val request = packet.getRequest()
+            if (currentState !== pending) return false
+            bleTransport.sendMessage(request)
+        } catch (failure: RuntimeException) {
+            pending.fail("Send failed")
+            throw failure
+        }
+        // A fast reply can move the service to ReadyState before sendMessage even returns.
+        // Wait on the original operation, never the state of a later request.
+        val result = pending.waitForResponse(timeout)
+        SystemClock.sleep(100)
         return result
     }
 
-    // State class
     private abstract inner class State {
+        // A fresh state cannot accidentally resend a packet retained by the old one.
+        @Volatile protected var mPacket: MedtrumPacket? = null
+        private val response = CompletableFuture<Boolean>()
+        protected val finished: Boolean get() = response.isDone
+        private var sendRetryCounter = 0
 
-        var responseHandled = false
-        var responseSuccess = false
-        var sendRetryCounter = 0
+        fun complete(value: Boolean): Boolean = response.complete(value)
 
-        open fun onEnter() {
-            // Used when a state is entered
+        protected fun toState(nextState: State) {
+            transition(this, nextState)
         }
 
+        open fun onEnter() = Unit
+
         open fun onIndication(data: ByteArray) {
-            aapsLogger.warn(LTag.PUMPCOMM, "onIndication: " + this.toString() + "Should not be called here!")
+            aapsLogger.warn(LTag.PUMPCOMM, "Unexpected Medtrum indication in ${this::class.simpleName}")
         }
 
         open fun onConnected() {
             aapsLogger.debug(LTag.PUMPCOMM, "onConnected")
         }
 
-        fun onDisconnected() {
-            aapsLogger.debug(LTag.PUMPCOMM, "onDisconnected")
-            medtrumPump.connectionState = ConnectionState.DISCONNECTED
-            responseHandled = true
-            responseSuccess = false
+        // Setup is asynchronous. Keep one cancellable deadline per pending exchange instead of
+        // waking an IO thread every 25 ms. Completing a state cancels its own deadline only.
+        protected fun armTimeout() {
+            if (response.isDone) return
+            val timer = scope.launch {
+                delay(T.secs(COMMAND_CONNECTING_TIMEOUT_SEC).msecs())
+                fail("Timeout")
+            }
+            response.whenComplete { _, _ -> timer.cancel() }
+        }
+
+        fun fail(reason: String) {
+            if (currentState !== this || !complete(false)) return
+            disconnect(reason)
             toState(IdleState())
         }
 
-        fun waitForResponse(timeout: Long): Boolean {
-            val startTime = System.currentTimeMillis()
-            val timeoutMillis = T.secs(timeout).msecs()
-            while (!responseHandled) {
-                if (System.currentTimeMillis() - startTime > timeoutMillis) {
-                    // If we haven't received a response in the specified time, assume the command failed
-                    aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service State timeout")
-                    // Disconnect to cancel any outstanding commands and go back to ready state
-                    disconnect("Timeout")
-                    toState(IdleState())
-                    return false
-                }
-                SystemClock.sleep(25)
+        fun waitForResponse(timeout: Long): Boolean =
+            try {
+                response.get(timeout, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                fail("Timeout")
+                response.getNow(false)
+            } catch (_: InterruptedException) {
+                fail("Interrupted")
+                Thread.currentThread().interrupt()
+                response.getNow(false)
             }
-            aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service State responseHandled: $responseHandled responseSuccess: $responseSuccess")
-            return responseSuccess
-        }
 
         fun onSendMessageError(reason: String, isRetryAble: Boolean) {
-            aapsLogger.warn(LTag.PUMPCOMM, "onSendMessageError: " + this.toString() + "reason: $reason")
-            // Retry 3 times
-            if (sendRetryCounter < 3 && isRetryAble) {
+            val packet = mPacket ?: return
+            if (currentState !== this || finished) return
+            aapsLogger.warn(LTag.PUMPCOMM, "Medtrum transmission failed: $reason")
+            // A write callback cannot establish non-delivery. Never automatically repeat a
+            // bolus start, prime or activation. The bolus failure path requests pump status.
+            val singleAttempt = packet is SetBolusPacket || packet is PrimePacket || packet is ActivatePacket
+            if (sendRetryCounter < 3 && isRetryAble && !singleAttempt) {
                 sendRetryCounter++
-                mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
+                val request = packet.getRequest()
+                if (currentState === this && !response.isDone) bleTransport.sendMessage(request)
             } else {
-                responseHandled = true
-                responseSuccess = false
-                disconnect("onSendMessageError")
-                toState(IdleState())
+                fail("onSendMessageError")
             }
         }
     }
@@ -970,21 +1033,17 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached AuthState")
             mPacket = AuthorizePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 toState(GetDeviceTypeState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -998,25 +1057,20 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached GetDeviceTypeState")
             mPacket = GetDeviceTypePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 // Place holder, not really used (yet)
                 val deviceType = (mPacket as GetDeviceTypePacket).deviceType
-                val deviceSN = (mPacket as GetDeviceTypePacket).deviceSN
-                aapsLogger.debug(LTag.PUMPCOMM, "GetDeviceTypeState: deviceType: $deviceType deviceSN: $deviceSN")
+                aapsLogger.debug(LTag.PUMPCOMM, "GetDeviceTypeState: deviceType: $deviceType")
                 toState(GetTimeState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1030,16 +1084,13 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached GetTimeState")
             mPacket = GetTimePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 val currTime = dateUtil.now()
                 aapsLogger.debug(LTag.PUMPCOMM, "GetTimeState.onIndication systemTime: $currTime, pumpTime: ${medtrumPump.lastTimeReceivedFromPump}")
                 if (abs(medtrumPump.lastTimeReceivedFromPump - currTime) <= T.secs(10).msecs()) { // Allow 10 sec deviation
@@ -1050,8 +1101,7 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
                 }
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1065,21 +1115,17 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached SetTimeState")
             mPacket = SetTimePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 toState(SetTimeZoneState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1093,23 +1139,19 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached SetTimeZoneState")
             mPacket = SetTimeZonePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 medtrumPump.needCheckTimeUpdate = false
                 timeUpdateNotification(true)
                 toState(SynchronizeState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1123,21 +1165,17 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached SynchronizeState")
             mPacket = SynchronizePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 toState(SubscribeState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1151,21 +1189,17 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached SubscribeState")
             mPacket = SubscribePacket(injector)
             mPacket?.getRequest()?.let { bleTransport.sendMessage(it) }
-            scope.launch {
-                waitForResponse(COMMAND_CONNECTING_TIMEOUT_SEC)
-            }
+            armTimeout()
         }
 
         override fun onIndication(data: ByteArray) {
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 toState(ReadyState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 disconnect("Failure")
                 toState(IdleState())
             }
@@ -1185,22 +1219,23 @@ class MedtrumService : MetroService(), MedtrumBleCallback {
     }
 
     // This state is when a command is send and we wait for a response for that command
-    private inner class CommandState : State() {
+    private inner class CommandState(packet: MedtrumPacket) : State() {
+
+        init { mPacket = packet }
 
         override fun onEnter() {
             aapsLogger.debug(LTag.PUMPCOMM, "Medtrum Service reached CommandState")
         }
 
         override fun onIndication(data: ByteArray) {
+            if (currentState !== this || finished) return
             if (mPacket?.handleResponse(data) == true) {
                 // Success!
-                responseHandled = true
-                responseSuccess = true
+                if (!complete(true)) return
                 toState(ReadyState())
             } else if (mPacket?.failed == true) {
                 // Failure
-                responseHandled = true
-                responseSuccess = false
+                if (!complete(false)) return
                 toState(ReadyState())
             }
         }

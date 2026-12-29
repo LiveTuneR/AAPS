@@ -15,7 +15,8 @@ class OpenAPSComposeContent(
     private val apsPlugin: APS,
     private val rxBus: RxBus,
     private val rh: TextResolver,
-    private val dateUtil: DateUtil
+    private val dateUtil: DateUtil,
+    private val canCalculate: Boolean
 ) : ComposablePluginContent {
 
     @Composable
@@ -25,13 +26,14 @@ class OpenAPSComposeContent(
         onSettings: (() -> Unit)?
     ) {
         val scope = rememberCoroutineScope()
-        val viewModel = remember {
+        val viewModel = remember(apsPlugin, canCalculate) {
             OpenAPSViewModel(
                 apsPlugin = apsPlugin,
                 rxBus = rxBus,
                 rh = rh,
                 dateUtil = dateUtil,
-                scope = scope
+                scope = scope,
+                canCalculate = canCalculate
             )
         }
 

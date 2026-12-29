@@ -15,6 +15,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.time.Instant
 
@@ -320,6 +322,51 @@ class PumpEmulatorTest {
     // The reply is a stream: the first record comes back from processCommand, any further ones plus
     // the end marker arrive as spontaneous messages. DanaRSService.loadHistory blocks until it sees
     // the marker, so "the marker is always sent" is the load-bearing property here, empty or not.
+
+    @Test
+    fun historyCanFinishWhileTeardownTakesItsSnapshot() {
+        state.reviewHistoryStore.addEvent(
+            code = ReviewRecordCodes.ALARM, timestamp = localTimestamp(2026, 7, 16, 21, 11, 28),
+            param1 = 250, param2 = ReviewRecordCodes.Alarm.OCCLUSION
+        )
+        repeat(64) { index ->
+            emulator.processCommand(BleEncryption.DANAR_PACKET__OPCODE_REVIEW__ALARM, loadEverything())
+            emulator.awaitPendingCallbacks()
+            assertThat(spontaneous).hasSize(index + 1)
+        }
+    }
+
+    @Test
+    fun cancellationJoinsPendingWorkAndDoesNotLoseTheNextCallback() {
+        state.reviewHistoryStore.addEvent(
+            code = ReviewRecordCodes.ALARM, timestamp = localTimestamp(2026, 7, 16, 21, 11, 28),
+            param1 = 250, param2 = ReviewRecordCodes.Alarm.OCCLUSION
+        )
+        val original = emulator.onSpontaneousMessage
+        val started = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        emulator.onSpontaneousMessage = { _, _, _, _ ->
+            started.countDown()
+            try {
+                release.await(10, TimeUnit.SECONDS)
+            } catch (_: InterruptedException) {
+                interrupted.countDown()
+            }
+        }
+        try {
+            emulator.processCommand(BleEncryption.DANAR_PACKET__OPCODE_REVIEW__ALARM, loadEverything())
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue()
+            emulator.cancelPendingWork(timeoutMs = 2_000)
+            assertThat(interrupted.count).isEqualTo(0L)
+        } finally {
+            release.countDown()
+            emulator.onSpontaneousMessage = original
+        }
+        emulator.processCommand(BleEncryption.DANAR_PACKET__OPCODE_REVIEW__ALARM, loadEverything())
+        emulator.awaitPendingCallbacks()
+        assertThat(spontaneous).hasSize(1)
+    }
 
     @Test
     fun reviewHistoryWithNoRecordsReturnsEndMarkerOnly() {

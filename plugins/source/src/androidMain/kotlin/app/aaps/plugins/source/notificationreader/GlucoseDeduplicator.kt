@@ -1,5 +1,8 @@
 package app.aaps.plugins.source.notificationreader
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 import app.aaps.plugins.source.notificationreader.GlucoseDeduplicator.Companion.SNAP_UP_CONSECUTIVE
 import app.aaps.plugins.source.notificationreader.GlucoseDeduplicator.Companion.snapGapToKnownIntervalMs
 import org.json.JSONArray
@@ -27,7 +30,7 @@ import org.json.JSONObject
  * Known intervals: 1, 3, 5, 15 minutes (mapped via [snapGapToKnownIntervalMs]).
  */
 class GlucoseDeduplicator(
-    private val packageConfig: PackageConfig,
+    private var packageConfig: PackageConfig,
     private val store: StateStore,
     private val defaultIntervalMs: Long = DEFAULT_INTERVAL_MS
 ) {
@@ -46,6 +49,19 @@ class GlucoseDeduplicator(
     )
 
     private val states: MutableMap<String, State> = loadStates()
+    private val inserts = Mutex()
+
+    /** A notification that failed to reach the database must not consume the next interval. */
+    internal suspend fun record(packageName: String, now: Long, definitions: PackageConfig = packageConfig, insert: suspend () -> Boolean): Boolean = inserts.withLock {
+        if (duplicate(packageName, now) || !insert()) return@withLock false
+        packageConfig = definitions
+        process(packageName, now)
+    }
+
+    private fun duplicate(packageName: String, now: Long): Boolean {
+        val state = states[packageName] ?: return false
+        return now - state.lastAcceptedTimestamp < state.intervalMs - state.intervalMs / 5
+    }
 
     /**
      * Returns true if the reading should be accepted (and persists state). Returns false for
@@ -62,9 +78,7 @@ class GlucoseDeduplicator(
         }
 
         val gap = now - state.lastAcceptedTimestamp
-        val threshold = state.intervalMs - state.intervalMs / 5
-
-        if (gap < threshold) return false
+        if (duplicate(packageName, now)) return false
 
         val snapped = snapGapToKnownIntervalMs(gap)
         when {

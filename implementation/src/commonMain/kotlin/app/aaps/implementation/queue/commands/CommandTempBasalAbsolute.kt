@@ -24,7 +24,8 @@ class CommandTempBasalAbsolute(
 
     override suspend fun execute(): PumpEnactResult =
         activePlugin.activePump.setTempBasalAbsolute(absoluteRate, durationInMinutes, enforceNew, tbrType).also {
-            aapsLogger.debug(LTag.PUMPQUEUE, "Result rate: $absoluteRate durationInMinutes: $durationInMinutes success: ${it.success} enacted: ${it.enacted}")
+            aapsLogger.debug(LTag.PUMPQUEUE, "TBR request=$absoluteRate minutes=$durationInMinutes " +
+                "result=${if (it.isPercent) "${it.percent}%" else "${it.absolute} U/h"} minutes=${it.duration} success=${it.success} enacted=${it.enacted}")
         }
 
     override fun status(): String = rh.gs(CoreUiStrings.temp_basal_absolute, absoluteRate, durationInMinutes)

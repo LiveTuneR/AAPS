@@ -56,8 +56,29 @@ import app.aaps.ui.UiStrings
 import app.aaps.ui.compose.components.bgSpokenDescription
 import app.aaps.ui.compose.main.TempTargetChipState
 import app.aaps.ui.compose.overview.chips.ChipsViewModel
+import app.aaps.ui.compose.overview.chips.CobUiState
+import app.aaps.ui.compose.overview.chips.carbsLaterText
+import app.aaps.ui.compose.overview.chips.carbsRequiredText
+import app.aaps.ui.compose.overview.chips.slowAbsorptionText
+import app.aaps.ui.compose.overview.chips.spokenText
 import app.aaps.ui.compose.overview.graphs.BgInfoUiState
 import app.aaps.ui.compose.overview.graphs.GraphViewModel
+
+/** In 4.0.2 the plain COB number no longer contains these notices. Keep them outside
+ * the fixed tiles, where they are visible even when details are collapsed. */
+@Composable
+internal fun ApexCarbNotices(cob: CobUiState) {
+    carbsRequiredText(cob.carbsReq)?.let {
+        Text(it, Modifier.testTag("apex-carbs-required"), color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+    }
+    carbsLaterText(cob.futureCarbs)?.let {
+        Text(it, Modifier.testTag("apex-carbs-later"), style = MaterialTheme.typography.bodyMedium)
+    }
+    slowAbsorptionText(cob.slowAbsorption)?.let {
+        Text(it, Modifier.testTag("apex-carbs-slow"), style = MaterialTheme.typography.bodyMedium)
+    }
+}
 
 /** Compact portrait layout. Keeps chip text intact, including required carbs and time on a temporary target. */
 @Composable
@@ -133,6 +154,8 @@ internal fun ApexHeader(
         if (onMenu != null) CompactMenuButton(onMenu, Modifier.align(Alignment.TopStart))
     }
 
+    ApexCarbNotices(cob)
+
     val detail = selected ?: return
     val date = LocalDateUtil.current
     val now = date.now()
@@ -161,6 +184,7 @@ internal fun ApexHeader(
                             HeaderLine(stringResource(UiStrings.apex8_header_short_delta), reading.shortAvgDeltaText ?: unknown)
                             HeaderLine(stringResource(UiStrings.apex8_header_long_delta), reading.longAvgDeltaText ?: unknown)
                         }
+                        CgmAppButton()
                     }
                     "isf", "cr" -> {
                         HeaderLine(stringResource(UiStrings.apex8_isf_display), "$current $units/$insulinUnit")
@@ -175,7 +199,13 @@ internal fun ApexHeader(
                     "cob" -> {
                         val treatment by graph.treatmentGraphFlow.collectAsStateWithLifecycle()
                         val last = treatment.carbs.filter { it.isValid && it.timestamp in 1..now }.maxByOrNull { it.timestamp }
-                        Text(cob.text.ifBlank { unknown })
+                        Text(cob.spokenText().ifBlank { unknown })
+                        info.mealTiming?.let { times ->
+                            HeaderLine(stringResource(UiStrings.apex9_input_cgm), date.dateAndTimeString(times.cgmAt))
+                            HeaderLine(stringResource(UiStrings.apex9_input_cob), date.dateAndTimeString(times.cobAt))
+                            if (times.differenceMs >= 60_000L)
+                                Text(stringResource(UiStrings.apex9_input_age_difference, times.differenceMs / 1000L), style = MaterialTheme.typography.bodyMedium)
+                        }
                         HeaderLine(stringResource(UiStrings.apex8_last_carbs), last?.let { date.dateAndTimeString(it.timestamp) + " · " + it.label } ?: unknown)
                         Text(stringResource(UiStrings.apex8_carbs_note))
                     }
@@ -186,6 +216,10 @@ internal fun ApexHeader(
                         info.decisionAt?.let { HeaderLine(stringResource(UiStrings.apex8_header_calculation), date.dateAndTimeString(it)) }
                         HeaderLine(stringResource(UiStrings.apex8_last_smb), last?.let { date.dateAndTimeString(it.timestamp) + " · " + it.label } ?: unknown)
                         Text(stringResource(UiStrings.apex8_header_smb_note))
+                        if (bg.bgInfo?.isOutdated == false) {
+                            info.forecast?.takeIf { it.sampleAt in (now - 420_000L)..now && it.calculatedAt <= now }
+                                ?.let { ForecastDetails(it) }
+                        }
                     }
                 }
             }

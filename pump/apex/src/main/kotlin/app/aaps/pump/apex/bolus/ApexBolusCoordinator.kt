@@ -228,6 +228,7 @@ class ApexBolusCoordinator @Inject constructor(
     ): ApexReconciliationResult = synchronized(lock) {
         val operation = operations.lastOrNull { it.unresolved } ?: return ApexReconciliationResult.NoUnresolved
         if (operation.pumpIdentityHash != pumpIdentityHash) {
+            if (operation.fullHistoryResult == "NOT_FOUND") operation.fullHistoryResult = "RECHECK"
             operation.reconciliationReason = "different_pump_identity"
             persistAndPublishLocked(operation)
             trace.record("bolus_reconciliation_different_pump", generation, fields = operation.traceFields())
@@ -276,7 +277,23 @@ class ApexBolusCoordinator @Inject constructor(
                 ) <= HISTORY_TIME_TOLERANCE_MS
         }
         val match = matches.singleOrNull()
-        if (match != null) {
+        // The pump timestamp is also the persistent ID. Two different rows claiming that ID
+        // cannot be disambiguated by comparing the requested amount alone.
+        val ambiguous = matches.size > 1 || (match != null && candidates.count { it.timestamp == match.timestamp } != 1)
+        // A full read ending before the last confirmed row for this pump (or returning no
+        // rows at all) cannot prove absence. A rolling journal may drop old rows normally.
+        val anchor = if (queryType == "BolusHistory") operations.asSequence()
+            .filter { it.pumpIdentityHash == pumpIdentityHash && it.operationUuid != operation.operationUuid }
+            .mapNotNull { it.matchedPumpHistoryTime ?: it.matchedPumpHistoryId }
+            .maxOrNull() else null
+        val regressed = anchor != null && (anomalies.newestTimestamp ?: Long.MIN_VALUE) < anchor
+        // History positions shift as new rows arrive. The driver's persistent pump id is the
+        // timestamp, so an entry already consumed by a different operation is not new evidence.
+        val alreadyUsed = match != null && operations.any { prior ->
+            prior.operationUuid != operation.operationUuid && prior.pumpIdentityHash == pumpIdentityHash &&
+                (prior.matchedPumpHistoryId == match.timestamp || prior.matchedPumpHistoryTime == match.timestamp)
+        }
+        if (match != null && !alreadyUsed && !ambiguous && !regressed) {
             if (queryType == "LatestBoluses") operation.latestHistoryResult = "MATCHED" else operation.fullHistoryResult = "MATCHED"
             operation.reconciliationReason = "persistent_pump_history_match"
             operation.matchedPumpHistoryId = match.timestamp
@@ -295,11 +312,29 @@ class ApexBolusCoordinator @Inject constructor(
             return ApexReconciliationResult.Matched(operation.copy(), match)
         }
 
-        if (queryType == "LatestBoluses") operation.latestHistoryResult = "NOT_FOUND" else operation.fullHistoryResult = "NOT_FOUND"
-        operation.reconciliationReason = if (queryType == "BolusHistory") "full_history_no_match" else "latest_history_no_match"
+        val result = when {
+            alreadyUsed -> "ALREADY_USED"
+            ambiguous -> "AMBIGUOUS"
+            regressed -> "REGRESSED"
+            else -> "NOT_FOUND"
+        }
+        if (queryType == "LatestBoluses") {
+            operation.latestHistoryResult = result
+            // A previous empty full read cannot authorize a manual resolution after new conflicting evidence.
+            if (result != "NOT_FOUND" && operation.fullHistoryResult == "NOT_FOUND")
+                operation.fullHistoryResult = "RECHECK"
+        } else operation.fullHistoryResult = result
+        operation.reconciliationReason = when {
+            alreadyUsed -> "history_already_used"
+            ambiguous -> "history_ambiguous"
+            regressed -> "history_regressed"
+            queryType == "BolusHistory" -> "full_history_no_match"
+            else -> "latest_history_no_match"
+        }
         operation.state = ApexBolusState.DELIVERY_UNCERTAIN
         persistAndPublishLocked(operation)
-        trace.record("bolus_history_not_found", generation, fields = operation.traceFields() + ("queryType" to queryType))
+        trace.record(if (result == "NOT_FOUND") "bolus_history_not_found" else "bolus_history_conflict",
+            generation, fields = operation.traceFields() + mapOf("queryType" to queryType, "matchingRows" to matches.size))
         trace.record("bolus_reconciliation_still_uncertain", generation, fields = operation.traceFields())
         return when {
             queryType == "LatestBoluses" && operation.latestHistoryAttempts < MAX_LATEST_ATTEMPTS -> ApexReconciliationResult.NeedLatestRetry
@@ -333,12 +368,13 @@ class ApexBolusCoordinator @Inject constructor(
         true
     }
 
-    fun recordHistoryFailure(queryType: String, reason: String, generation: Long) = synchronized(lock) {
+    fun recordHistoryFailure(queryType: String, reason: String, generation: Long): Unit = synchronized(lock) {
         val operation = operations.lastOrNull { it.unresolved } ?: return
         val now = System.currentTimeMillis()
         operation.lastReconciliationUtc = now
         operation.reconciliationReason = reason
         if (queryType == "LatestBoluses") {
+            if (operation.fullHistoryResult == "NOT_FOUND") operation.fullHistoryResult = "RECHECK"
             operation.latestHistoryCheckedUtc = now
             operation.latestHistoryResult = "ERROR:$reason"
         } else {

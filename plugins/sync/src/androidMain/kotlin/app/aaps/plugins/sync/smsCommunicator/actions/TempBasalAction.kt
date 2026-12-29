@@ -25,6 +25,7 @@ class TempBasalAction(
     private val rh: TextResolver,
     private val smsCommunicator: SmsCommunicator,
     private val sendSMSToAllNumbers: (Sms) -> Unit,
+    private val successStatusSuffix: () -> String,
     private val shortStatusBlocking: () -> String
 ) : SmsAction(pumpCommand = true) {
 
@@ -35,7 +36,7 @@ class TempBasalAction(
                 val replyText =
                     if (isPercent) rh.gs(SyncStrings.smscommunicator_tempbasal_set_percent, rate.toInt(), durationMinutes)
                     else rh.gs(SyncStrings.smscommunicator_tempbasal_set, rate, durationMinutes)
-                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, replyText + "\n" + shortStatusBlocking()))
+                sendSMSToAllNumbers(Sms(receivedSms.phoneNumber, replyText + successStatusSuffix()))
             }
 
             is SmsBatchResult.NotDone ->

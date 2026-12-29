@@ -35,13 +35,13 @@ class OpenAPSComposeContentTest {
 
     @Test
     fun render_showsNotAvailable_whenNoApsResult() {
-        val apsPlugin = mock<APS> { whenever(it.lastAPSResult).thenReturn(null) }
+        val apsPlugin = mock<APS> { whenever(it.publishedRun).thenReturn(APS.PublishedRun()) }
         val rxBus = mock<RxBus> {
             whenever(it.toFlow(EventOpenAPSUpdateGui::class)).thenReturn(emptyFlow())
             whenever(it.toFlow(EventResetOpenAPSGui::class)).thenReturn(emptyFlow())
         }
         val rh = mock<ResourceHelper> { whenever(it.gs(CoreUiStrings.not_available_full)).thenReturn("N/A") }
-        val content = OpenAPSComposeContent(apsPlugin, rxBus, rh, mock<DateUtil>())
+        val content = OpenAPSComposeContent(apsPlugin, rxBus, rh, mock<DateUtil>(), canCalculate = false)
 
         compose.setContent {
             MaterialTheme {

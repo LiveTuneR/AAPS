@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
@@ -237,10 +238,8 @@ fun AutotuneScreen(
                         if (state.showRevertProfile) {
                             AutotuneButton(stringResource(ApsStrings.autotune_revert_input_profile_button), Icons.Filled.Restore, buttonModifier, onClick = commit(onRevertProfile))
                         }
-                        if (state.showRun) {
-                            AutotuneButton(stringResource(ApsStrings.autotune_run), Icons.Filled.PlayArrow, buttonModifier, onClick = commit(onRunAutotune))
-                        }
                         if (state.showCheckInput) {
+                            AutotuneButton(stringResource(ApsStrings.autotune_run), Icons.Filled.PlayArrow, buttonModifier, enabled = state.canRun, onClick = commit(onRunAutotune))
                             AutotuneButton(stringResource(ApsStrings.autotune_check_input_profile_button), Icons.Filled.PersonSearch, buttonModifier, onClick = commit(onCheckInputProfile))
                         }
                     }
@@ -468,10 +467,12 @@ internal fun AutotuneButton(
     text: String,
     icon: ImageVector,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     FilledTonalButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier.padding(vertical = 2.dp)
     ) {
         Icon(

@@ -5,6 +5,7 @@ import app.aaps.core.data.model.ICfg
 import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.UserEntryLogger
+import app.aaps.core.interfaces.profile.EffectiveProfile
 import app.aaps.core.interfaces.profile.ProfileFunction
 import app.aaps.core.interfaces.profile.ProfileRepository
 import app.aaps.core.interfaces.profile.ProfileStore
@@ -120,6 +121,51 @@ internal class AutotuneViewModelTest {
         assertThat(state.showWeekDays).isFalse()
         assertThat(state.isRunning).isFalse()
         assertThat(state.dialogState).isEqualTo(DialogState.None)
+    }
+
+    @Test
+    fun `a vanished input disables run instead of keeping the previous valid profile`() = runTest {
+        val active = mock<EffectiveProfile>()
+        val insulin = mock<ICfg>()
+        whenever(active.iCfg).thenReturn(insulin)
+        val at = mock<ATProfile>()
+        whenever(atProfileProvider.invoke()).thenReturn(at)
+        whenever(at.with(any(), any())).thenReturn(at)
+        whenever(at.isValid).thenReturn(true)
+        whenever(profileFunction.getProfile()).thenReturn(active)
+        val vm = advanceableSut(testScheduler)
+        advanceUntilIdle()
+        assertThat(vm.uiState.value.canRun).isTrue()
+        whenever(profileFunction.getProfile()).thenReturn(null)
+        vm.onDaysChanged(4.0)
+        advanceUntilIdle()
+        assertThat(vm.uiState.value.canRun).isFalse()
+        assertThat(vm.uiState.value.warningText).isEqualTo("No profile")
+        whenever(profileFunction.getProfile()).thenReturn(active)
+        whenever(autotunePlugin.calcDays(any())).thenReturn(0)
+        whenever(rh.gs(app.aaps.plugins.aps.R.string.autotune_error_more_days)).thenReturn("Select days")
+        vm.onDaysChanged(3.0)
+        advanceUntilIdle()
+        assertThat(vm.uiState.value.canRun).isFalse()
+        assertThat(vm.uiState.value.warningText).isEqualTo("Select days")
+        whenever(autotunePlugin.calcDays(any())).thenReturn(1)
+        vm.onDaysChanged(5.0)
+        advanceUntilIdle()
+        assertThat(vm.uiState.value.canRun).isTrue()
+    }
+
+    @Test
+    fun `selecting a profile preserves the chosen weekdays and analysis length`() = runTest {
+        val vm = advanceableSut(testScheduler)
+        advanceUntilIdle()
+        val firstDay = WeekDay.DayOfWeek.entries.first()
+        vm.onDayToggle(firstDay, false)
+        advanceUntilIdle()
+        assertThat(autotunePlugin.days.isSet(firstDay)).isFalse()
+        vm.onProfileSelected(0)
+        advanceUntilIdle()
+        assertThat(autotunePlugin.days.isSet(firstDay)).isFalse()
+        verify(autotunePlugin, never()).lastNbDays = any()
     }
 
     @Test

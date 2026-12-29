@@ -1,11 +1,14 @@
 package app.aaps.implementation.alerts
 
+import app.aaps.core.data.configuration.Constants
 import app.aaps.core.data.model.TE
 import app.aaps.core.data.time.T
 import app.aaps.core.data.ue.Action
 import app.aaps.core.data.ue.Sources
 import app.aaps.core.data.ue.ValueWithUnit
 import app.aaps.core.interfaces.alerts.LocalAlertUtils
+import app.aaps.core.interfaces.concurrent.AapsLock
+import app.aaps.core.interfaces.concurrent.withLock
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
@@ -54,6 +57,32 @@ class LocalAlertUtilsImpl(
 
     init {
         preferences.registerPreferences(LocalAlertLongKey.entries)
+    }
+
+    private val delayLock = AapsLock()
+    private var monitoringSince: Long? = null
+    private var delayReported = false
+
+    // Sampled by KeepAlive, with no new timer, network access or pump poll. Wait a complete
+    // window after startup or a gap in the sensor before attributing silence to the loop.
+    override fun checkLoopDelay(closedSince: Long?, bgAt: Long?, resultAt: Long?) {
+        val now = dateUtil.now()
+        delayLock.withLock {
+            val observable = config.APS && closedSince != null && closedSince in 1..now &&
+                bgAt != null && bgAt in 1..now && now - bgAt < T.mins(Constants.OLD_BG_MINUTES).msecs() &&
+                (resultAt == null || resultAt in 1..now)
+            val start = monitoringSince?.takeIf { it <= now } ?: now
+            monitoringSince = if (observable) start else null
+            val delayed = observable && now - maxOf(start, closedSince ?: now, resultAt ?: start) > T.mins(11).msecs()
+            if (delayed != delayReported) {
+                if (delayed) {
+                    notificationManager.post(NotificationId.LOOP_RESULT_DELAYED, CoreUiStrings.loop_result_delayed, date = now)
+                } else {
+                    notificationManager.dismiss(NotificationId.LOOP_RESULT_DELAYED)
+                }
+                delayReported = delayed
+            }
+        }
     }
 
     private fun missedReadingsThreshold(): Long {

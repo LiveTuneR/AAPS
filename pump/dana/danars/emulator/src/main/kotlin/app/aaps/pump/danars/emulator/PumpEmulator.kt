@@ -15,7 +15,6 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.ObjectInputStream
 import java.io.ObjectOutputStream
-import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 import kotlin.time.Instant
 
@@ -50,21 +49,26 @@ class PumpEmulator(val state: PumpState = PumpState()) {
 
     // Track background notification threads (bolus delivery, history events) so tests can
     // await/cancel them and avoid touching Mockito mocks after inline mocks are cleared.
-    private val pendingThreads = CopyOnWriteArrayList<Thread>()
+    private val pendingThreads = mutableSetOf<Thread>()
+
+    // Kotlin's single-item toList shortcut reads size and get(0) separately. A callback
+    // can finish between them even on CopyOnWriteArrayList. Lock only for the snapshot,
+    // never for join: a worker removes itself under this same lock before exiting.
+    private fun pendingSnapshot() = synchronized(pendingThreads) {
+        pendingThreads.filterNot { it === Thread.currentThread() }
+    }
 
     /**
      * Wait for all pending async notification threads to finish.
      * Call this in tests before teardown to avoid Mockito mock-cleared races.
      */
     fun awaitPendingCallbacks(timeoutMs: Long = 2000) {
-        pendingThreads.toList().forEach { it.join(timeoutMs) }
-        pendingThreads.removeAll { !it.isAlive }
+        pendingSnapshot().forEach { it.join(timeoutMs) }
     }
 
     /** Interrupt and join all pending notification threads (used on disconnect/teardown). */
     fun cancelPendingWork(timeoutMs: Long = 500) {
-        val threads = pendingThreads.toList()
-        pendingThreads.clear()
+        val threads = pendingSnapshot()
         threads.forEach { it.interrupt() }
         threads.forEach { runCatching { it.join(timeoutMs) } }
     }
@@ -76,11 +80,13 @@ class PumpEmulator(val state: PumpState = PumpState()) {
             } catch (_: InterruptedException) {
                 // cancelled during teardown - exit quietly
             } finally {
-                pendingThreads.remove(Thread.currentThread())
+                synchronized(pendingThreads) { pendingThreads.remove(Thread.currentThread()) }
             }
         }
-        pendingThreads.add(thread)
-        thread.start()
+        synchronized(pendingThreads) {
+            thread.start()
+            pendingThreads.add(thread)
+        }
     }
 
     init {

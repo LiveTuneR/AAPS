@@ -41,6 +41,7 @@ class AAPSLoggerProduction(val l: L) : AAPSLogger {
     }
 
     override fun warn(tag: LTag, format: String, vararg arguments: Any?) {
+        if (!l.findByName(tag.tag).enabled) return
         LoggerFactory.getLogger(tag.tag).warn(stackLogMarker() + format, arguments)
     }
 
@@ -79,14 +80,17 @@ class AAPSLoggerProduction(val l: L) : AAPSLogger {
     }
 
     override fun debug(className: String, methodName: String, lineNumber: Int, tag: LTag, message: String) {
+        if (!l.findByName(tag.tag).enabled) return
         LoggerFactory.getLogger(tag.tag).debug(logLocationPrefix(className, methodName, lineNumber) + message)
     }
 
     override fun info(className: String, methodName: String, lineNumber: Int, tag: LTag, message: String) {
+        if (!l.findByName(tag.tag).enabled) return
         LoggerFactory.getLogger(tag.tag).info(logLocationPrefix(className, methodName, lineNumber) + message)
     }
 
     override fun warn(className: String, methodName: String, lineNumber: Int, tag: LTag, message: String) {
+        if (!l.findByName(tag.tag).enabled) return
         LoggerFactory.getLogger(tag.tag).warn(logLocationPrefix(className, methodName, lineNumber) + message)
     }
 

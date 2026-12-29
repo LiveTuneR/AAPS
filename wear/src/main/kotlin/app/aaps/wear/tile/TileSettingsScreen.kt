@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,7 +104,7 @@ fun TileSettingsScreen(title: String, rows: List<TileSettingRow>) {
 private fun OptionPickerScreen(row: TileSettingRow, onPick: (String) -> Unit) {
     val scrollState = rememberScrollState()
     val density = LocalDensity.current
-    var selectedItemY by remember { mutableStateOf(-1) }
+    var selectedItemY by remember { mutableIntStateOf(-1) }
     LaunchedEffect(selectedItemY) {
         if (selectedItemY > 0) {
             val bufferPx = with(density) { 20.dp.roundToPx() }

@@ -78,6 +78,7 @@ If no connection is established after more than ~5 minutes:\n\n
     <string name="combov2_cannot_deliver_pump_suspended">Cannot deliver treatment - pump is suspended</string>
     <string name="combov2_insufficient_insulin_in_reservoir">Insufficient insulin in reservoir</string>
     <string name="combov2_bolus_cancelled">Bolus cancelled</string>
+    <string name="combov2_bolus_full_unconfirmed">Full delivery was not confirmed. Check the pump history.</string>
     <string name="combov2_bolus_delivery_failed">Bolus delivery failed. It appears no bolus was delivered. To be sure, please check the pump to avoid a double bolus and then bolus again. To guard against bugs, boluses are not automatically retried.</string>
     <string name="combov2_bolus_not_delivered">Bolus not delivered</string>
     <string name="combov2_cannot_access_pump_data">Cannot access pump data; the pump must be paired again</string>

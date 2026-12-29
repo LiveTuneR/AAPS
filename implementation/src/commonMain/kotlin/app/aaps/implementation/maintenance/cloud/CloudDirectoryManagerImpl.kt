@@ -138,10 +138,13 @@ class CloudDirectoryManagerImpl(
     override suspend fun setupCloudStorage(): Boolean {
         return try {
             val provider = cloudStorageManager.getProvider(StorageTypes.GOOGLE_DRIVE) ?: return false
-            cloudStorageManager.setActiveStorageType(StorageTypes.GOOGLE_DRIVE)
             val folderId = provider.getOrCreateFolderPath(CloudConstants.CLOUD_PATH_SETTINGS)
-            if (!folderId.isNullOrEmpty()) provider.setSelectedFolderId(folderId)
+            if (folderId.isNullOrBlank()) return false
+            provider.setSelectedFolderId(folderId)
+            cloudStorageManager.setActiveStorageType(StorageTypes.GOOGLE_DRIVE)
             true
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             aapsLogger.error(LTag.CORE, "${CloudConstants.LOG_PREFIX} setupCloudStorage failed", e)
             false

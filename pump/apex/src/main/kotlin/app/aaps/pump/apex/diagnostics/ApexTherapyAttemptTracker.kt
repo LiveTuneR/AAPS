@@ -1,6 +1,9 @@
 package app.aaps.pump.apex.diagnostics
 
 import android.content.Context
+import app.aaps.core.interfaces.telemetry.LegacyApexRecords
+import app.aaps.core.keys.StringNonKey
+import app.aaps.core.keys.interfaces.Preferences
 import org.json.JSONObject
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
@@ -19,12 +22,12 @@ data class ApexTherapyAttempt(
 @SingleIn(AppScope::class)
 class ApexTherapyAttemptTracker @Inject constructor(
     context: Context,
+    private val preferences: Preferences,
     private val trace: ApexTrace,
 ) {
-    private val preferences = context.getSharedPreferences("apex-therapy-diagnostics", Context.MODE_PRIVATE)
-
     @Volatile
-    private var last = preferences.getString(KEY_LAST, null)?.let(::decode)
+    private var last = (preferences.getIfExists(StringNonKey.ApexLastDiagnostic)
+        ?: (context.applicationContext as? LegacyApexRecords)?.legacyApexAttempt())?.let(::decode)
 
     fun current(): ApexTherapyAttempt? = last
 
@@ -46,7 +49,7 @@ class ApexTherapyAttemptTracker @Inject constructor(
             reason = reason,
         )
         last = attempt
-        preferences.edit().putString(KEY_LAST, encode(attempt).toString()).apply()
+        preferences.put(StringNonKey.ApexLastDiagnostic, encode(attempt).toString())
         trace.record(
             "therapy_enactment_attempt",
             fields = mapOf(
@@ -82,7 +85,4 @@ class ApexTherapyAttemptTracker @Inject constructor(
         )
     }.getOrNull()
 
-    private companion object {
-        const val KEY_LAST = "last-attempt"
-    }
 }

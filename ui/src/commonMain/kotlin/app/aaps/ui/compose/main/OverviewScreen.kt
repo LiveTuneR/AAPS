@@ -255,7 +255,7 @@ fun OverviewScreen(
             info = if (enhanced) apexOverviewInfo(
                 mainViewModel, graphViewModel, chipsViewModel,
                 pump = detailPump, initialized = initialized, pumpDataTime = pumpDataTime,
-                pumpActivity = pumpStatusBanner?.text, smbEnabled = state.smbEnabled
+                pumpActivity = pumpStatusBanner?.text, smbState = state.smbState
             ) else ApexOverviewInfo(),
             glucose = bgSourcePlugin?.name,
             glucoseWarning = bgQualityBadgeDescription,

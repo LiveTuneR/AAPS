@@ -12,6 +12,12 @@
         app:wear_iconOff="@drawable/settings_off"
         app:wear_iconOn="@drawable/settings_on" />
 
+    <Preference
+        android:key="apex9_background_heart_rate"
+        android:dependency="@string/key_heart_rate_sampling"
+        android:persistent="false"
+        android:title="@string/apex9_hr_access" />
+
     <ListPreference
         android:defaultValue="1"
         android:entries="@array/heartrate_smoothing"

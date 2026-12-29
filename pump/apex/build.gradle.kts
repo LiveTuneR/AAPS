@@ -22,6 +22,8 @@ dependencies {
     debugImplementation(libs.jetbrains.compose.ui.tooling)
 
     testImplementation(project(":shared:tests"))
+    testImplementation(libs.org.robolectric)
+    testRuntimeOnly(libs.org.junit.vintage.engine)
     implementation(project(":core:utils"))
     implementation(project(":pump:common"))
 }

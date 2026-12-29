@@ -1,8 +1,8 @@
-name: Apex 8 test build
+name: Apex 9 manual build
 
 on:
   push:
-    branches: [codex/apex8-401-20261227]
+    branches: [codex/apex9-release-402-2011]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - name: Validate build variant
         env:
@@ -40,11 +40,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          base=9c8787bc00cd6c82cdd8bce87135f9073fd05c6f
+          base=b523744bbb261f23c55761bb9a66269760345308
           git merge-base --is-ancestor "$base" HEAD
-          git diff --exit-code "$base" HEAD -- plugins/aps plugins/constraints plugins/sensitivity plugins/smoothing plugins/source pump/medtrum workflow
-          driver=pump/apex/src/main/kotlin/app/aaps/pump/apex
-          git diff --exit-code cb9c88a33ac34fcdc5e87cfb2f88cea515ed49b5 HEAD -- "$driver/connectivity/commands" "$driver/ApexCompatibility.kt"
+          # Includes the Apex7 command comparison and the four pinned read-side changes.
+          python3 doc/performance/verify_apex9_sources.py
       - name: Prepare Gradle and the Android platform
         run: |
           chmod +x gradlew
@@ -61,23 +60,29 @@ jobs:
           org.gradle.workers.max=3
           kotlin.daemon.jvm.options=-Xmx4g
           EOF
-      - name: Check Apex, read-only history and upgrade paths
+      - name: Run the upstream unit suite, both full release host suites and local checks
+        shell: bash
         run: |
-          ./gradlew --console=plain --max-workers=3 -Pksp.incremental=false \
-            :pump:apex:testDebugUnitTest :database:persistence:testAndroidHostTest --tests '*PumpTypeExtensionTest*' \
-            :implementation:testAndroidHostTest --tests 'app.aaps.implementation.telemetry.*' \
-            :ui:testAndroidHostTest --tests '*HistoryArchive*Test*' --tests '*ReviewNotesTest*' --tests '*DailyProfileTest*' \
-            --tests '*CarbReviewTest*' --tests '*OverviewEvidenceTest*' --tests '*EnhancedOverviewSectionTest*' --tests '*ActivityPanelTest*' \
-            --tests '*ApexHeaderTest*' --tests '*ApexOverviewInfoTest*' --tests '*OverviewScreenVariantsTest*' --tests '*OverviewSizeSweepTest*' \
-            :plugins:main:testAndroidHostTest --tests '*FastCgmAnchorObservationTest*' \
-            :app:testFullDebugUnitTest --tests '*ApexSettingsUpgradeTest*'
+          set -euo pipefail
+          ./gradlew --console=plain --max-workers=3 --continue -Pksp.incremental=false \
+            --init-script doc/performance/apex9-host-tests.init.gradle \
+            testFullDebugUnitTest --rerun testDebugUnitTest --rerun jvmTest --rerun \
+            testAndroidHostTest --rerun :desktop:shell:test --rerun \
+            :app:testFullReleaseUnitTest --rerun :wear:testFullReleaseUnitTest --rerun \
+            :app:generateFullReleaseBuildConfig :wear:generateFullReleaseBuildConfig \
+            :app:generateFullDebugBuildConfig :wear:generateFullDebugBuildConfig \
+            :app:processFullDebugMainManifest :wear:processFullDebugMainManifest \
+            :app:processFullReleaseMainManifest :wear:processFullReleaseMainManifest
+          python3 -B -m unittest discover -s doc/performance -p 'test_apex9_*.py'
+          python3 -B doc/performance/check_apex9_release.py --require-eligible
       - name: Upload test evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: apex8-tests-${{ github.run_number }}
+          name: apex9-tests-${{ github.run_number }}
           path: |
             **/build/test-results/**/*.xml
+            app/build/reports/apex9-release-check.json
             ui/build/reports/tests/**
           retention-days: 30
       - name: Build unsigned Phone and Wear APKs
@@ -148,7 +153,7 @@ jobs:
           apksigner=$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)
           mkdir -p signed
           short_sha=${GITHUB_SHA:0:7}
-          for spec in "phone:unsigned/phone-unsigned.apk:aaps-4.0.1-apex8-$short_sha.apk" "wear:unsigned/wear-unsigned.apk:aaps-4.0.1-apex8-wear-$short_sha.apk"; do
+          for spec in "phone:unsigned/phone-unsigned.apk:aaps-4.0.2-beta-apex9-$short_sha.apk" "wear:unsigned/wear-unsigned.apk:aaps-4.0.2-beta-apex9-wear-$short_sha.apk"; do
             kind=${spec%%:*}; rest=${spec#*:}; apk=${rest%%:*}; output=${rest#*:}
             "$apksigner" sign --ks "$signing_dir/keystore.jks" --ks-key-alias "$SIGN_ALIAS" \
               --ks-pass env:SIGN_STORE_PASS --key-pass env:SIGN_KEY_PASS --out "signed/$output" "$apk"
@@ -160,7 +165,7 @@ jobs:
           build_tools=$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1 | xargs dirname)
           short_sha=${GITHUB_SHA:0:7}
           python3 doc/performance/verify_apk_pair.py \
-            --phone "signed/aaps-4.0.1-apex8-$short_sha.apk" --wear "signed/aaps-4.0.1-apex8-wear-$short_sha.apk" \
+            --phone "signed/aaps-4.0.2-beta-apex9-$short_sha.apk" --wear "signed/aaps-4.0.2-beta-apex9-wear-$short_sha.apk" \
             --build-tools "$build_tools" --commit "$GITHUB_SHA" --output signed/apk-verification.json
           apksigner="$build_tools/apksigner"
           for apk in signed/*.apk; do
@@ -169,10 +174,10 @@ jobs:
             printf 'commit=%s\nrun=%s\nstatus=EXPERIMENTAL_DEVICE_VALIDATION_REQUIRED\n' \
               "$GITHUB_SHA" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > "$apk.provenance.txt"
           done
-          echo 'Phone and Wear signed and verified; device upgrade and energy measurements pending.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Test builds only. Signature verified. Device, energy and therapy acceptance pending.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: aaps-4.0.1-apex8-${{ github.run_number }}
+          name: aaps-4.0.2-beta-apex9-${{ github.run_number }}
           path: signed/
           if-no-files-found: error
           retention-days: 30
@@ -187,13 +192,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: aaps-4.0.1-apex8-${{ github.run_number }}
+          name: aaps-4.0.2-beta-apex9-${{ github.run_number }}
           path: signed
       - name: Locate signed pair
         run: |
           short_sha=${GITHUB_SHA:0:7}
-          echo "APK_OUTPUT=signed/aaps-4.0.1-apex8-$short_sha.apk" >> "$GITHUB_ENV"
-          echo "WEAR_OUTPUT=signed/aaps-4.0.1-apex8-wear-$short_sha.apk" >> "$GITHUB_ENV"
+          echo "APK_OUTPUT=signed/aaps-4.0.2-beta-apex9-$short_sha.apk" >> "$GITHUB_ENV"
+          echo "WEAR_OUTPUT=signed/aaps-4.0.2-beta-apex9-wear-$short_sha.apk" >> "$GITHUB_ENV"
 
       - name: Upload signed phone and Wear APKs to Google Drive
         shell: bash
@@ -260,7 +265,7 @@ jobs:
           }
 
           root_id=$(ensure_folder AAPS)
-          apex_id=$(ensure_folder Apex8 "$root_id")
+          apex_id=$(ensure_folder Apex9 "$root_id")
           short_sha=${GITHUB_SHA:0:7}
           release_id=$(ensure_folder "$short_sha" "$apex_id")
           for file in "$APK_OUTPUT" "$APK_OUTPUT.sha256" "$APK_OUTPUT.signature.txt" "$APK_OUTPUT.provenance.txt" \

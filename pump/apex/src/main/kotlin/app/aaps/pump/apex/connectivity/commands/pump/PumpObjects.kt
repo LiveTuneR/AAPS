@@ -19,6 +19,8 @@ enum class PumpObject(
     WizardStatus(valueId = listOf(0x07)),
     BasalProfile(valueId = listOf(0x08)),
     AlarmEntry(valueId = listOf(0x03)),
+    RefillEntry(valueId = listOf(0x04)),
+    ShadowDay(valueId = listOf(0x26)),
     TDDEntry(valueId = listOf(0x06)),
     BolusEntry(valueId = listOf(0x21, 0x01)),
     FirmwareEntry(valueId = listOf(0x31));
@@ -47,6 +49,8 @@ enum class PumpObject(
                 GetValue.Value.WizardStatus -> WizardStatus
                 GetValue.Value.Version -> FirmwareEntry
                 GetValue.Value.Alarms -> AlarmEntry
+                GetValue.Value.RefillHistory -> RefillEntry
+                GetValue.Value.ShadowDays -> ShadowDay
                 GetValue.Value.LatestTemporaryBasals -> null // TBREntry
             }
             return null

@@ -157,6 +157,8 @@ enum class NotificationId(
     NS_MALFUNCTION(IMPORTANT, SYNC),
     NSCLIENT_VERSION_DOES_NOT_MATCH(NORMAL, SYNC),
     NSCLIENT_PAIRING_ORPHAN(NORMAL, SYNC),
+    // Once, after the update that made a master upload only: see SyncChangeNotice
+    NSCLIENT_SYNC_CHANGED(NORMAL, SYNC),
     OPEN_HUMANS_SIGNED_OUT(NORMAL, SYNC),
 
     // Sync — SMS
@@ -264,9 +266,26 @@ enum class NotificationId(
     // a bolus that fails because of it raises its own alarm. Appended at the END for the same reason as above.
     BLUETOOTH_PERMISSION_MISSING(IMPORTANT, PUMP),
 
-    // Append to keep all upstream notification ordinals stable.
+    // Keep existing Apex9 notification ordinals stable when adding new upstream entries.
     APEX_PUMP_LOCKED(URGENT, PUMP),
-    APEX_PROTOCOL_ERROR(IMPORTANT, PUMP);
+    APEX_PROTOCOL_ERROR(IMPORTANT, PUMP),
+    APEX_ACTIVE_ALARM(URGENT, PUMP),
+    APEX_ACTIVE_WARNING(NORMAL, PUMP),
+    SIBIONICS_SENSOR_ERROR(IMPORTANT, CGM),
+    SIBIONICS_SENSOR_EXPIRED(IMPORTANT, CGM),
+    SIBIONICS_RESET_REMINDER(IMPORTANT, CGM),
+    SIBIONICS_SIGNAL_LOST(NORMAL, CGM),
+    SIBIONICS_DUPLICATE_SOURCE(NORMAL, CGM),
+    SIBIONICS_LOW_GLUCOSE(URGENT, CGM),
+    SIBIONICS_HIGH_GLUCOSE(URGENT, CGM),
+    APEX_STALE_STATUS(IMPORTANT, PUMP),
+    AIDEX_BLE_INTERRUPTED(IMPORTANT, CGM),
+    LOOP_RESULT_DELAYED(IMPORTANT, LOOP),
+
+    // The settings file cannot be written, so settings and pump data are in memory only, and a restart goes back
+    // to the old ones (#5828). It removes itself once a save works. IMPORTANT, not URGENT: AAPS and the pump work
+    // until then. Appended at the END for the same reason as above.
+    SETTINGS_NOT_SAVED(IMPORTANT, SYSTEM);
 
     companion object {
 

@@ -8,6 +8,8 @@ import app.aaps.core.data.iob.InMemoryGlucoseValue
 import app.aaps.core.data.model.TE
 import app.aaps.core.data.model.TrendArrow
 import app.aaps.core.data.plugin.PluginType
+import app.aaps.core.interfaces.concurrent.AapsLock
+import app.aaps.core.interfaces.concurrent.withLock
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
@@ -27,10 +29,13 @@ import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.IntKey
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.binding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -221,6 +226,7 @@ class UnscentedKalmanFilterPlugin(
     private val predVarHistory = ArrayDeque<Double>(innovationWindow + 1)
 
     // Session tracking.
+    private val sessionLock = AapsLock()
     private var lastProcessedTimestamp: Long = 0
     private var lastSensorChangeTimestamp: Long = 0
     private var sensorSessionId: Int = 0
@@ -254,19 +260,17 @@ class UnscentedKalmanFilterPlugin(
 
     override suspend fun onStart() {
         super.onStart()
+        scope?.cancel()
         val newScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
         scope = newScope
 
-        // Subscribe to therapy events and load initial sensor state.
+        // Coalesce bursts of backfilled events. Only a sensor change can advance this watermark.
         persistenceLayer.observeChanges(TE::class)
-            .onEach {
-                checkForSensorChange()
-            }
+            .filter { changes -> changes.any { it.type == TE.Type.SENSOR_CHANGE } }
+            .conflate()
+            .onEach { refreshSensorChange(initial = false) }
             .launchIn(newScope)
-
-        newScope.launch {
-            loadLastSensorChange()
-        }
+        newScope.launch { refreshSensorChange(initial = true) }
     }
 
     // ============================================================
@@ -340,83 +344,23 @@ class UnscentedKalmanFilterPlugin(
     // SENSOR CHANGE DETECTION
     // ============================================================
 
-    /**
-     * Load the most recent sensor change timestamp from the database.
-     *
-     * Called on plugin initialization and after therapy event changes.
-     * Queries the last 30 days of therapy events for SENSOR_CHANGE entries.
-     */
-    private suspend fun loadLastSensorChange() {
+    /** One indexed row instead of reading the complete event history after each treatment. */
+    internal suspend fun refreshSensorChange(initial: Boolean) {
         try {
-            val therapyEvents = persistenceLayer.getTherapyEventDataFromTime(
-                Clock.System.now().toEpochMilliseconds() - 30L * 24 * 60 * 60 * 1000,
-                false
-            )
-            val latestSensorChange = therapyEvents
-                .filter { it.type == TE.Type.SENSOR_CHANGE }
-                .maxByOrNull { it.timestamp }
-
-            latestSensorChange?.let { sensorChange ->
-                if (sensorChange.timestamp > lastSensorChangeTimestamp) {
-                    aapsLogger.info(
-                        LTag.GLUCOSE,
-                        "UKF: Detected sensor change at ${sensorChange.timestamp}"
-                    )
-                    lastSensorChangeTimestamp = sensorChange.timestamp
-
-                    // If the sensor changed after the last processed reading, schedule a reset.
-                    if (lastProcessedTimestamp > 0 &&
-                        sensorChange.timestamp > lastProcessedTimestamp
-                    ) {
-                        aapsLogger.info(
-                            LTag.GLUCOSE,
-                            "UKF: Sensor changed after last processing, " +
-                                "scheduling learning reset"
-                        )
-                        resetRequested.store(true)
-                    }
-                }
-            }
-        } catch (throwable: Throwable) {
-            aapsLogger.error(
-                LTag.GLUCOSE,
-                "UKF: Error loading sensor change history",
-                throwable
-            )
-        }
-    }
-
-    /**
-     * Check for new sensor change events since the last known sensor change.
-     *
-     * Called when TE changes are observed to limit the query to
-     * events after [lastSensorChangeTimestamp].
-     */
-    private fun checkForSensorChange() {
-        scope?.launch {
-            try {
-                val therapyEvents = persistenceLayer.getTherapyEventDataFromTime(lastSensorChangeTimestamp, false)
-                val newSensorChanges = therapyEvents.filter {
-                    it.type == TE.Type.SENSOR_CHANGE &&
-                        it.timestamp > lastSensorChangeTimestamp
-                }
-
-                if (newSensorChanges.isNotEmpty()) {
-                    val latestChange = newSensorChanges.maxByOrNull { it.timestamp }!!
-                    aapsLogger.info(
-                        LTag.GLUCOSE,
-                        "UKF: New sensor change at ${latestChange.timestamp}"
-                    )
-                    lastSensorChangeTimestamp = latestChange.timestamp
+            val timestamp = persistenceLayer.getLastTherapyRecordUpToNow(TE.Type.SENSOR_CHANGE)?.timestamp ?: return
+            if (initial && timestamp < Clock.System.now().toEpochMilliseconds() - 30L * 24 * 60 * 60 * 1000) return
+            // Do not hold this lock across the database read. A slower response cannot roll the
+            // session back past a more recent change, and the filter reads a consistent pair.
+            sessionLock.withLock {
+                if (timestamp <= lastSensorChangeTimestamp) return
+                lastSensorChangeTimestamp = timestamp
+                if (!initial || (lastProcessedTimestamp > 0 && timestamp > lastProcessedTimestamp))
                     resetRequested.store(true)
-                }
-            } catch (throwable: Throwable) {
-                aapsLogger.error(
-                    LTag.GLUCOSE,
-                    "UKF: Error checking for sensor changes",
-                    throwable
-                )
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            aapsLogger.error(LTag.GLUCOSE, "UKF: Error loading sensor change", error)
         }
     }
 
@@ -528,16 +472,14 @@ class UnscentedKalmanFilterPlugin(
     override fun smooth(data: MutableList<InMemoryGlucoseValue>): MutableList<InMemoryGlucoseValue> {
         if (data.isEmpty()) return data
 
-        try {
-            return smoothInternal(data)
-        } catch (e: Exception) {
-            aapsLogger.error(
-                LTag.GLUCOSE,
-                "UKF: Error during smoothing, falling back to raw values",
-                e
-            )
-            copyRawToSmoothed(data)
-            return data
+        return sessionLock.withLock {
+            try {
+                smoothInternal(data)
+            } catch (e: Exception) {
+                aapsLogger.error(LTag.GLUCOSE, "UKF: Error during smoothing, falling back to raw values", e)
+                copyRawToSmoothed(data)
+                data
+            }
         }
     }
 
@@ -607,7 +549,7 @@ class UnscentedKalmanFilterPlugin(
 
         // Fill any unprocessed points with calibration-corrected raw values.
         for (i in data.indices) {
-            if (data[i].smoothed == 0.0) {  // Not yet processed.
+            if (data[i].smoothed == null || data[i].smoothed == 0.0) {  // Not yet processed.
                 data[i].smoothed = max(data[i].calibratedOrValue, 39.0)
                 data[i].trendArrow = TrendArrow.NONE
             }
@@ -823,14 +765,14 @@ class UnscentedKalmanFilterPlugin(
                 r = adaptMeasurementNoise(r, innovations, rawInnovationVariance)
             }
 
-            // Diagnostics on outliers, using effective covariance.
-            if (mahalSqEff > chiSquaredThreshold || abs(innovation) > outlierAbsolute) {
-                aapsLogger.debug(
-                    LTag.GLUCOSE,
+            // Diagnostics on outliers, using effective covariance. Only for new measurements: the
+            // whole history is replayed on every call (see the log below).
+            if (isNewData && (mahalSqEff > chiSquaredThreshold || abs(innovation) > outlierAbsolute)) {
+                aapsLogger.debug(LTag.GLUCOSE) {
                     "UKF: Outlier detected - χ²=${mahalSqEff.fmt(2)}, " +
                         "innovation=${innovation.fmt(1)}, " +
                         "P[0]=${p[0].fmt(1)}"
-                )
+                }
             }
 
             if (isNewData) {
@@ -843,8 +785,10 @@ class UnscentedKalmanFilterPlugin(
             }
 
             // Logging with effective parameters (just switch to xPredEff for consistency).
-            aapsLogger.warn(
-                LTag.GLUCOSE,
+            // Only for new measurements, at debug level, and built only when debug logging is on.
+            // The whole history is replayed on every call, so logging every point at warn level
+            // wrote about 2,400 lines per minute with one-minute CGM values.
+            if (isNewData) aapsLogger.debug(LTag.GLUCOSE) {
                 "UKF: live R=${r.fmt(1)}, " +
                     "R_eff=${rEff.fmt(1)}, " +
                     "BG=${z.fmt(0)}, " +
@@ -854,7 +798,7 @@ class UnscentedKalmanFilterPlugin(
                     "qScale=${qScale.fmt(1)}, " +
                     "P[0]=${p[0].fmt(1)}, " +
                     "P[3]=${p[3].fmt(4)}"
-            )
+            }
 
             val resultIdx = i - startIdx
             forwardResults[resultIdx] = x[0]

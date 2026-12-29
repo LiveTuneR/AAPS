@@ -3,6 +3,7 @@ package app.aaps.ui.compose.insulinManagement
 import app.aaps.core.data.model.EPS
 import app.aaps.core.data.model.ICfg
 import app.aaps.core.interfaces.bolus.BatchExecutor
+import app.aaps.core.interfaces.clientcontrol.ActionProgress
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.db.PersistenceLayer
 import app.aaps.core.interfaces.insulin.ConcentrationType
@@ -21,6 +22,8 @@ import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.shared.tests.generatedTextResolver
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -206,6 +209,48 @@ internal class InsulinManagementViewModelTest {
         whenever(hardLimits.diaRange()).thenReturn(5.0..10.0)
         whenever(hardLimits.peakRange()).thenReturn(35..120)
         testDispatcher.scheduler.advanceUntilIdle()
+    }
+
+    @Test fun unsavedActivationExplainsTheBlockAndNeverPrepares() {
+        loadTwoInsulinsOnCard(1)
+        sut.updateEditorNickname("B changed")
+        sut.prepareActivation()
+        verify(rxBus).send(any<EventShowSnackbar>())
+        org.mockito.kotlin.verifyNoInteractions(batchExecutor)
+    }
+
+    @Test fun onlyConfirmedActivationClosesOnceEvenAfterRepeatedTaps() = runBlocking {
+        loadTwoInsulinsOnCard(1)
+        whenever(batchExecutor.prepare(any(), any(), any())).thenReturn(ActionProgress.Prepared(id = 33L))
+        whenever(batchExecutor.commit(eq(33L), any(), any(), any())).thenReturn(ActionProgress.Applied)
+        val effects = mutableListOf<InsulinManagementViewModel.SideEffect>()
+        val collector = launch(start = CoroutineStart.UNDISPATCHED) { sut.sideEffect.collect { effects.add(it) } }
+        try {
+            sut.prepareActivation()
+            kotlinx.coroutines.yield()
+            assertThat(effects.single()).isInstanceOf(InsulinManagementViewModel.SideEffect.ShowConfirmation::class.java)
+            sut.commit(34L)
+            sut.commit(33L)
+            sut.commit(33L)
+            kotlinx.coroutines.yield()
+            verify(batchExecutor).commit(eq(33L), any(), any(), any())
+            assertThat(effects.filterIsInstance<InsulinManagementViewModel.SideEffect.NavigateBack>()).hasSize(1)
+        } finally {
+            collector.cancel()
+        }
+    }
+
+    @Test fun dismissedOrEditedConfirmationCannotCommitLater() = runBlocking {
+        loadTwoInsulinsOnCard(1)
+        whenever(batchExecutor.prepare(any(), any(), any())).thenReturn(ActionProgress.Prepared(id = 40L), ActionProgress.Prepared(id = 41L))
+        sut.prepareActivation()
+        sut.dismissActivation(40L)
+        sut.commit(40L)
+        sut.prepareActivation()
+        sut.updateEditorNickname("another entry")
+        sut.commit(41L)
+        verify(batchExecutor, never()).commit(any(), any(), any(), any())
+        Unit
     }
 
     @Test

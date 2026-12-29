@@ -23,13 +23,11 @@ import dev.zacsweers.metro.AppScope
 import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
-import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.io.IOException
-import java.util.Arrays
+import java.io.OutputStream
+import kotlinx.coroutines.CancellationException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -51,9 +49,20 @@ class MaintenanceImpl(
     override suspend fun executeSendLogs(): ExportResult {
         val amount = preferences.get(IntKey.MaintenanceLogsAmount)
         val logs = getLogFiles(amount)
-        val zipFile = fileListProvider.ensureTempDirExists()?.createFile("application/zip", constructName())
+        if (logs.isEmpty()) return ExportResult(localSuccess = false)
+        val zip = fileListProvider.ensureTempDirExists()?.createFile("application/zip", constructName())
             ?: return ExportResult(localSuccess = false)
-        val zip = zipLogs(zipFile, logs)
+        try {
+            // The stream owns its descriptor until the central directory has been closed.
+            val output = context.contentResolver.openOutputStream(zip.uri, "w")
+                ?: throw IOException("Log archive has no writable stream")
+            writeLogArchive(output, logs)
+        } catch (error: Exception) {
+            runCatching { zip.delete() } // only the incomplete document just created
+            if (error is CancellationException) throw error
+            aapsLogger.error("Cannot write log archive", error)
+            return ExportResult(localSuccess = false)
+        }
 
         val logEmail = preferences.get(BooleanNonKey.ExportLogEmailEnabled)
         val logCloud = preferences.get(BooleanNonKey.ExportLogCloudEnabled)
@@ -84,103 +93,58 @@ class MaintenanceImpl(
 
     override fun deleteLogs(keep: Int) {
         val logDir = File(loggerUtils.logDirectory)
-        val files = logDir.listFiles { _: File?, name: String ->
-            (name.startsWith("AndroidAPS") && name.endsWith(".zip"))
+        if (keep < 1) return
+        val archives = logDir.listFiles()?.filter { it.isFile && it.name.endsWith(".zip") } ?: return
+        for (prefix in listOf("AndroidAPS.", "autotune.")) {
+            // The active log is the first of the retained files.
+            archives.filter { it.name.startsWith(prefix) }.sortedWith(logOrder)
+                .drop(keep - 1).forEach { it.delete() }
         }
-        val autotuneFiles = logDir.listFiles { _: File?, name: String ->
-            (name.startsWith("autotune") && name.endsWith(".zip"))
-        }
-        val keepIndex = keep - 1
-        if (autotuneFiles != null && autotuneFiles.isNotEmpty()) {
-            Arrays.sort(autotuneFiles) { f1: File, f2: File -> f2.name.compareTo(f1.name) }
-            var delAutotuneFiles = listOf(*autotuneFiles)
-            if (keepIndex < delAutotuneFiles.size) {
-                delAutotuneFiles = delAutotuneFiles.subList(keepIndex, delAutotuneFiles.size)
-                for (file in delAutotuneFiles) {
-                    file.delete()
-                }
-            }
-        }
-        if (files == null || files.isEmpty()) return
-        Arrays.sort(files) { f1: File, f2: File -> f2.name.compareTo(f1.name) }
-        var delFiles = listOf(*files)
-        if (keepIndex < delFiles.size) {
-            delFiles = delFiles.subList(keepIndex, delFiles.size)
-            for (file in delFiles) {
-                file.delete()
-            }
-        }
-        val exportDir = fileListProvider.ensureTempDirExists()
-        exportDir?.listFiles()?.let { expFiles ->
-            for (file in expFiles) file.delete()
+        // Exports share this directory with other features. Preserve active, unrelated and undated files.
+        val cutoff = System.currentTimeMillis() - 24 * 60 * 60_000L
+        fileListProvider.ensureTempDirExists()?.listFiles()?.forEach { document ->
+            val name = document.name ?: return@forEach
+            if (exportName.matches(name) && document.isFile && document.lastModified() in 1 until cutoff)
+                document.delete()
         }
     }
+
+    private val exportName = Regex("""AndroidAPS_LOG_[0-9]{13}[.]log(?:[.]zip)?""")
+    private val logOrder = compareByDescending<File> { it.name.endsWith(".log") }
+        .thenByDescending { it.name.substringBeforeLast(".zip").substringBeforeLast('.') }
+        .thenByDescending { it.name.removeSuffix(".zip").substringAfterLast('.').toLongOrNull() ?: -1L }
+        .thenByDescending { it.name }
 
     private suspend fun performCloudLogUpload(zipFile: DocumentFile): Boolean {
         return try {
             val provider = cloudStorageManager.getActiveProvider() ?: return false
             val bytes = context.contentResolver.openInputStream(zipFile.uri)?.use { it.readBytes() } ?: return false
-            provider.getOrCreateFolderPath(CloudConstants.CLOUD_PATH_LOGS)?.let { provider.setSelectedFolderId(it) }
-            var uploadedFileId = provider.uploadFileToPath(zipFile.name ?: "logs.zip", bytes, "application/zip", CloudConstants.CLOUD_PATH_LOGS)
-            if (uploadedFileId == null) {
-                uploadedFileId = provider.uploadFile(zipFile.name ?: "logs.zip", bytes, "application/zip")
-            }
-            uploadedFileId != null
+            !provider.uploadFileToPath(zipFile.name ?: "logs.zip", bytes, "application/zip", CloudConstants.CLOUD_PATH_LOGS).isNullOrBlank()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             aapsLogger.error("Cloud log upload failed", e)
             false
         }
     }
 
-    /**
-     * Returns a list of log files. The number of returned logs is given via the amount parameter.
-     * The log files are sorted by the name descending.
-     */
-    internal fun getLogFiles(amount: Int): List<File> {
-        aapsLogger.debug("getting $amount logs from directory ${loggerUtils.logDirectory}")
-        val logDir = File(loggerUtils.logDirectory)
-        val files = logDir.listFiles { _: File?, name: String ->
-            (name.startsWith("AndroidAPS")
-                && (name.endsWith(".log")
-                || name.endsWith(".zip") && !name.endsWith(loggerUtils.suffix)))
-        } ?: emptyArray()
-        Arrays.sort(files) { f1: File, f2: File -> f2.name.compareTo(f1.name) }
-        val result = listOf(*files)
-        val toIndex = if (amount > result.size) result.size else amount
-        return result.subList(0, toIndex)
-    }
+    internal fun getLogFiles(amount: Int): List<File> =
+        File(loggerUtils.logDirectory).listFiles().orEmpty()
+            .filter { it.isFile && (it.name == "AndroidAPS.log" ||
+                it.name.startsWith("AndroidAPS.") && it.name.endsWith(".zip") && !it.name.endsWith(".log.zip")) }
+            .sortedWith(logOrder)
+            .take(amount.coerceAtLeast(0))
 
-    private fun zipLogs(zipFile: DocumentFile, files: List<File>): DocumentFile {
-        aapsLogger.debug("creating zip ${zipFile.name}")
-        try {
-            zip(zipFile, files)
-        } catch (e: IOException) {
-            aapsLogger.error("Cannot retrieve zip", e)
-        }
-        return zipFile
-    }
+    private fun constructName(): String = "AndroidAPS_LOG_" + System.currentTimeMillis() + ".log.zip"
 
-    /** AndroidAPS_LOG_ + Long Time + .log.zip */
-    private fun constructName(): String =
-        "AndroidAPS_LOG_" + System.currentTimeMillis() + loggerUtils.suffix
-
-    private fun zip(zipFile: DocumentFile, files: List<File>) {
-        val bufferSize = 2048
-        val out = ZipOutputStream(BufferedOutputStream(FileOutputStream(context.contentResolver.openFileDescriptor(zipFile.uri, "w")?.fileDescriptor)))
-        for (file in files) {
-            val data = ByteArray(bufferSize)
-            FileInputStream(file).use { fileInputStream ->
-                BufferedInputStream(fileInputStream, bufferSize).use { origin ->
-                    val entry = ZipEntry(file.name)
-                    out.putNextEntry(entry)
-                    var count: Int
-                    while (origin.read(data, 0, bufferSize).also { count = it } != -1) {
-                        out.write(data, 0, count)
-                    }
-                }
+    internal fun writeLogArchive(output: OutputStream, files: List<File>) {
+        ZipOutputStream(BufferedOutputStream(output)).use { zip ->
+            for (file in files) {
+                zip.putNextEntry(ZipEntry(file.name))
+                file.inputStream().use { input -> input.copyTo(zip) }
+                zip.closeEntry()
             }
         }
-        out.close()
     }
 
     @Suppress("SameParameterValue")

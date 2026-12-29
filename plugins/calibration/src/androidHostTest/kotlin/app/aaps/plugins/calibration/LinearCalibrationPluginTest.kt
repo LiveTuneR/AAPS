@@ -114,6 +114,19 @@ class LinearCalibrationPluginTest : TestBase() {
     }
 
     @Test
+    fun lowerBoundAndSensorCodesAreNotRaisedByAnOffset() = runTest {
+        whenever(persistenceLayer.getValidCalibrationEntriesSince(any())).thenReturn(
+            listOf(entry(sensor = 100.0, fs = 110.0, ageDays = 1L), entry(sensor = 200.0, fs = 210.0, ageDays = 1L))
+        )
+        val data = bucketed(listOf(now to 39.0, now - 300_000 to 38.0, now - 600_000 to 110.0))
+        plugin.calibrate(data, CalibrationContext.NONE)
+        assertThat(data[0].calibrated).isNull()
+        assertThat(data[0].value).isEqualTo(39.0)
+        assertThat(data[1].calibrated).isNull()
+        assertThat(data[2].calibrated!!).isWithin(0.01).of(120.0)
+    }
+
+    @Test
     fun calibrate_pureOffset_appliesCorrectly() = runTest {
         // Sensor reads 10 mg/dL too low across the range -> slope=1, offset=10
         whenever(persistenceLayer.getValidCalibrationEntriesSince(any())).thenReturn(

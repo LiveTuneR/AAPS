@@ -46,7 +46,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import dev.zacsweers.metro.AppScope
-import java.util.concurrent.atomic.AtomicInteger
 
 @SingleIn(AppScope::class)
 class ApexCommDirector @Inject constructor(
@@ -105,6 +104,7 @@ class ApexCommDirector @Inject constructor(
         val priority: RequestPriority,
         val slotPool: RequestSlotPool,
         val bolusOperationUuid: String? = null,
+        val shadowStillAllowed: (() -> Boolean)? = null,
         val issued: CompletableDeferred<Boolean> = CompletableDeferred(),
     )
 
@@ -124,6 +124,7 @@ class ApexCommDirector @Inject constructor(
     private var scope: CoroutineScope? = null
     private val events = Channel<LinkEvent>(Channel.UNLIMITED)
     private val requestSignal = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var shadowGap: CompletableDeferred<Unit>? = null
     private val requestQueueLock = Any()
     private val normalRequestSlots = Semaphore(Configuration.COMM_BUFFERS_CAPACITY)
     private val cancelBolusRequestSlots = Semaphore(1)
@@ -145,8 +146,15 @@ class ApexCommDirector @Inject constructor(
     @Volatile private var lastHeartbeatUptime = 0L
     private var handshakeJob: Job? = null
     private var reconnectJob: Job? = null
-    private val queuedCommands = AtomicInteger(0)
-    @Volatile private var diagnosticPendingCommand: String? = null
+    // Expose changes to the diagnostics screen without a one-second UI poll. The queues
+    // and pending request retain their own synchronization and remain authoritative.
+    private val _queueDepth = MutableStateFlow(0)
+    internal val queueDepth = _queueDepth.asStateFlow()
+    private val _pendingName = MutableStateFlow<String?>(null)
+    internal val pendingName = _pendingName.asStateFlow()
+    private var diagnosticPendingCommand: String?
+        get() = _pendingName.value
+        set(value) { _pendingName.value = value }
     @Volatile private var pendingStartedElapsedMs = 0L
     @Volatile private var stateEnteredElapsedMs = SystemClock.elapsedRealtime()
     @Volatile private var lastProgressElapsedMs = SystemClock.elapsedRealtime()
@@ -195,7 +203,7 @@ class ApexCommDirector @Inject constructor(
             state = state::class.simpleName ?: "Unknown",
             generation = state.generation,
             desiredConnection = desiredConnection,
-            queuedCommands = queuedCommands.get(),
+            queuedCommands = queueDepth.value,
             pendingCommand = pendingCommand,
             pendingAgeMs = if (pendingCommand == null) null else (now - pendingStartedElapsedMs).coerceAtLeast(0L),
             stateAgeMs = (now - stateEnteredElapsedMs).coerceAtLeast(0L),
@@ -215,7 +223,18 @@ class ApexCommDirector @Inject constructor(
     suspend fun executeBolus(command: Bolus, operationUuid: String): CommandResponse? =
         submit(command, operationUuid)?.singleOrNull() as? CommandResponse
 
-    private suspend fun submit(command: DeviceCommand, bolusOperationUuid: String? = null): List<PumpObjectModel>? {
+    internal suspend fun shadowDays(stillAllowed: () -> Boolean): List<PumpObjectModel>? {
+        if (linkState.value !is LinkState.Ready || hasQueuedRequests() || diagnosticPendingCommand != null) return null
+        return submit(GetValue(apexDeviceInfo, GetValue.Value.ShadowDays), shadowStillAllowed = stillAllowed)
+    }
+
+    private suspend fun submit(
+        command: DeviceCommand,
+        bolusOperationUuid: String? = null,
+        shadowStillAllowed: (() -> Boolean)? = null
+    ): List<PumpObjectModel>? {
+        val shadow = (command as? GetValue)?.value == GetValue.Value.ShadowDays
+        if (shadow && shadowStillAllowed == null) return null
         val deferred = CompletableDeferred<List<PumpObjectModel>?>()
         val operationId = trace.nextOperationId()
         val safety = classify(command)
@@ -225,8 +244,8 @@ class ApexCommDirector @Inject constructor(
             RequestPriority.START_BOLUS  -> RequestSlotPool.START_BOLUS
             RequestPriority.NORMAL       -> RequestSlotPool.NORMAL
         }
-        val request = Request(command, deferred, operationId, safety, priority, slotPool, bolusOperationUuid)
-        val slotAcquired = withTimeoutOrNull(Configuration.REQUEST_ISSUE_TIMEOUT) {
+        val request = Request(command, deferred, operationId, safety, priority, slotPool, bolusOperationUuid, shadowStillAllowed)
+        val slotAcquired = if (shadow) slots(request).tryAcquire() else withTimeoutOrNull(Configuration.REQUEST_ISSUE_TIMEOUT) {
             slots(request).acquire()
             true
         } == true
@@ -246,7 +265,10 @@ class ApexCommDirector @Inject constructor(
             fields = commandFields(command, "safety" to safety, "priority" to priority),
         )
         enqueue(request)
-        if (priority == RequestPriority.CANCEL_BOLUS) preemptReadOnlyForCancel(request)
+        if (!shadow) {
+            shadowGap?.complete(Unit)
+            preemptOptionalRead(request)
+        }
         try {
             val issued = withTimeoutOrNull(Configuration.REQUEST_ISSUE_TIMEOUT) { request.issued.await() }
             if (issued != true && request.issued.complete(false)) {
@@ -270,6 +292,11 @@ class ApexCommDirector @Inject constructor(
         }
     }
 
+    // Only called while holding requestQueueLock.
+    private fun publishQueueDepth() {
+        _queueDepth.value = cancelBolusRequests.size + startBolusRequests.size + normalRequests.size
+    }
+
     private fun enqueue(request: Request) {
         synchronized(requestQueueLock) {
             when (request.priority) {
@@ -277,7 +304,7 @@ class ApexCommDirector @Inject constructor(
                 RequestPriority.START_BOLUS  -> startBolusRequests.addLast(request)
                 RequestPriority.NORMAL       -> normalRequests.addLast(request)
             }
-            queuedCommands.incrementAndGet()
+            publishQueueDepth()
         }
         requestSignal.trySend(Unit)
     }
@@ -290,7 +317,7 @@ class ApexCommDirector @Inject constructor(
                 normalRequests.isNotEmpty()      -> normalRequests.removeFirst()
                 else                             -> return@synchronized null
             }
-            queuedCommands.updateAndGet { value -> (value - 1).coerceAtLeast(0) }
+            publishQueueDepth()
             slots(request).release()
             if (request.issued.complete(true)) return@synchronized request
         }
@@ -309,11 +336,11 @@ class ApexCommDirector @Inject constructor(
                     val request = iterator.next()
                     if (request.issued.isCompleted) {
                         iterator.remove()
-                        queuedCommands.updateAndGet { value -> (value - 1).coerceAtLeast(0) }
                         slots(request).release()
                     }
                 }
             }
+            publishQueueDepth()
         }
     }
 
@@ -342,7 +369,9 @@ class ApexCommDirector @Inject constructor(
             when (event) {
                 LinkEvent.Start -> {
                     desiredConnection = true
-                    if (_linkState.value is LinkState.Stopped || _linkState.value is LinkState.Disconnected || _linkState.value is LinkState.Backoff) {
+                    // A queued Retry already owns the next attempt in Backoff. Routine connect
+                    // requests must not cancel that timer. Explicit Stop -> Start still starts now.
+                    if (_linkState.value is LinkState.Stopped || _linkState.value is LinkState.Disconnected) {
                         beginConnection()
                     }
                 }
@@ -432,6 +461,17 @@ class ApexCommDirector @Inject constructor(
         }
     }
 
+    // No transport work or diagnostic deadline exists in the stopped states.
+    // An active attempt, including a scheduled retry, keeps the normal watchdog cadence.
+    internal suspend fun awaitWatchdogWork() {
+        linkState.first { state ->
+            when (state) {
+                LinkState.Stopped, is LinkState.Disconnected, is LinkState.Incompatible -> false
+                is LinkState.Connecting, is LinkState.Handshaking, is LinkState.Ready, is LinkState.Backoff -> true
+            }
+        }
+    }
+
     private fun beginConnection() {
         reconnectJob?.cancel()
         reconnectJob = null
@@ -484,6 +524,10 @@ class ApexCommDirector @Inject constructor(
             }
 
             val commandGap = awaitCommandGap(request)
+            if (commandGap == null) {
+                request.result.complete(null)
+                continue
+            }
 
             val single = request.command !is GetValue || request.command.value.singleValueReturn
             val current = Pending(
@@ -497,6 +541,15 @@ class ApexCommDirector @Inject constructor(
             synchronized(pendingLock) {
                 pending = current
                 diagnosticPendingCommand = commandName(request.command)
+            }
+            // A foreground request, link change or opt-out may have arrived in the command gap.
+            val shadow = expected == PumpObject.ShadowDay
+            if ((shadow || expected == PumpObject.RefillEntry) && (hasQueuedRequests() || request.result.isCompleted ||
+                    linkState.value !is LinkState.Ready ||
+                    (shadow && runCatching { request.shadowStillAllowed?.invoke() }.getOrNull() != true))) {
+                clearPending(current)
+                request.result.complete(null)
+                continue
             }
             pendingStartedElapsedMs = SystemClock.elapsedRealtime()
             markProgress()
@@ -558,7 +611,7 @@ class ApexCommDirector @Inject constructor(
             lastSendUptime = SystemClock.uptimeMillis()
             trace.record("command_sent",activeGeneration,request.operationId,commandFields(request.command,"transportOutcome" to transportOutcome))
 
-            val timeout = if (single) Configuration.PUMP_RESPONSE_TIMEOUT else COMPLEX_RESPONSE_TIMEOUT_MS
+            val timeout = if (shadow) 4_000L else if (single) Configuration.PUMP_RESPONSE_TIMEOUT else COMPLEX_RESPONSE_TIMEOUT_MS
             val response = withTimeoutOrNull(timeout) { request.result.await() }
             if (response == null && !request.result.isCompleted) {
                 aapsLogger.error(LTag.PUMPCOMM, "Apex command timeout: ${request.command}; no automatic retry")
@@ -569,7 +622,8 @@ class ApexCommDirector @Inject constructor(
                     request.operationId,
                     commandFields(request.command, "safety" to request.safety, "expected" to expected.name),
                 )
-                events.trySend(LinkEvent.TransportFault(activeGeneration, "command_timeout"))
+                // Silence on an optional, firmware-dependent query must not disconnect a working pump.
+                if (!shadow) events.trySend(LinkEvent.TransportFault(activeGeneration, "command_timeout"))
             } else if (response != null) {
                 trace.record(
                     "command_completed",
@@ -591,10 +645,10 @@ class ApexCommDirector @Inject constructor(
                     while (queue.isNotEmpty()) {
                         val request = queue.removeFirst()
                         add(request)
-                        queuedCommands.updateAndGet { value -> (value - 1).coerceAtLeast(0) }
                         slots(request).release()
                     }
                 }
+                publishQueueDepth()
             }
         }
         failed.forEach { request ->
@@ -643,7 +697,7 @@ class ApexCommDirector @Inject constructor(
             }
 
             current.values += value
-            trace.record(
+            if (type != PumpObject.ShadowDay) trace.record(
                 "command_response",
                 activeGeneration,
                 current.operationId,
@@ -661,7 +715,7 @@ class ApexCommDirector @Inject constructor(
                 }
             }
         }
-        if (!matched) {
+        if (!matched && type != PumpObject.ShadowDay) {
             pumpData.trySend(value)
         }
     }
@@ -694,10 +748,14 @@ class ApexCommDirector @Inject constructor(
         current?.result?.complete(null)
     }
 
-    private fun preemptReadOnlyForCancel(cancelRequest: Request) {
+    private fun preemptOptionalRead(next: Request) {
+        val cancel = next.priority == RequestPriority.CANCEL_BOLUS
         val current = synchronized(pendingLock) {
             val value = pending
             if (value?.safety != CommandSafety.READ_ONLY) return@synchronized null
+            val deferRefill = value.expected == PumpObject.RefillEntry &&
+                (next.command as? GetValue)?.value != GetValue.Value.RefillHistory
+            if (!cancel && !deferRefill && value.expected != PumpObject.ShadowDay) return@synchronized null
             pending = null
             diagnosticPendingCommand = null
             value
@@ -705,12 +763,16 @@ class ApexCommDirector @Inject constructor(
         current.completionJob?.cancel()
         current.result.complete(null)
         trace.record(
-            "command_preempted_for_cancel",
+            when {
+                current.expected == PumpObject.ShadowDay -> "shadow_read_deferred"
+                cancel -> "command_preempted_for_cancel"
+                else -> "refill_read_deferred"
+            },
             activeGeneration,
             current.operationId,
             mapOf(
                 "command" to current.commandName,
-                "cancelOperationId" to cancelRequest.operationId,
+                (if (cancel) "cancelOperationId" else "nextOperationId") to next.operationId,
             ),
         )
         markProgress()
@@ -729,6 +791,8 @@ class ApexCommDirector @Inject constructor(
         PumpObject.StatusV2 -> StatusV2(command)
         PumpObject.BasalProfile -> BasalProfile(command)
         PumpObject.AlarmEntry -> AlarmObject(command, apexDeviceInfo)
+        PumpObject.RefillEntry -> app.aaps.pump.apex.refill.RefillFrame(command)
+        PumpObject.ShadowDay -> app.aaps.pump.apex.shadow.ShadowFrame(command)
         PumpObject.TDDEntry -> TDDEntry(command, apexDeviceInfo)
         PumpObject.BolusEntry -> BolusEntry(command, apexDeviceInfo)
         PumpObject.FirmwareEntry -> Version(command)
@@ -762,7 +826,7 @@ class ApexCommDirector @Inject constructor(
         lastProgressElapsedMs = SystemClock.elapsedRealtime()
     }
 
-    private suspend fun awaitCommandGap(request: Request): CommandGap {
+    private suspend fun awaitCommandGap(request: Request): CommandGap? {
         while (true) {
             val observedLastSend = lastSendUptime
             val observedHeartbeat = lastHeartbeatUptime
@@ -779,7 +843,16 @@ class ApexCommDirector @Inject constructor(
             }
             val remainingMs = gap.requiredMs - (SystemClock.uptimeMillis() - lastRelevantActivity)
             if (remainingMs <= 0) return gap
-            delay(remainingMs)
+            if (request.shadowStillAllowed != null) {
+                // Yield before the first byte as well. A cancel has a different mandatory gap.
+                val wake = CompletableDeferred<Unit>()
+                shadowGap = wake
+                try {
+                    if (hasQueuedRequests() || withTimeoutOrNull(remainingMs) { wake.await() } != null) return null
+                } finally {
+                    shadowGap = null
+                }
+            } else delay(remainingMs)
             if (lastSendUptime == observedLastSend && lastHeartbeatUptime == observedHeartbeat) return gap
         }
     }

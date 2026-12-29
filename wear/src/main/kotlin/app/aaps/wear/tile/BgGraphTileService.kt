@@ -39,8 +39,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -66,26 +65,40 @@ class BgGraphTileService : TileService() {
         injectMetroMembers(this)
         super.onCreate()
 
-        // Render current data immediately so onResourcesRequest finds a warm cache
+        // A single collector orders the initial render and updates. Only queued, obsolete
+        // pictures are replaced. DataStore still receives every sensor and treatment message.
         serviceScope.launch {
-            try {
-                val data = complicationDataRepository.complicationData.first()
-                renderAndCache(data)
-            } catch (e: Exception) {
-                if (!initialRender.isCompleted) initialRender.completeExceptionally(e)
-            }
-        }
-
-        // Re-render and request tile update on each new data arrival
-        serviceScope.launch {
-            complicationDataRepository.complicationData
-                .drop(1)
-                .collect { data ->
-                    renderAndCache(data)
-                    resourceVersion.set(System.currentTimeMillis())
-                    getUpdater(this@BgGraphTileService)
+            var first = true
+            complicationDataRepository.complicationData.conflate().collect { data ->
+                try {
+                    val bytes = try {
+                        renderBytes(data)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (e: Exception) {
+                        android.util.Log.w("AAPS", "BG tile render failed: ${e.javaClass.simpleName}")
+                        placeholderBytes()
+                    }
+                    cachedBytes.set(bytes)
+                    if (first) {
+                        initialRender.complete(bytes)
+                        first = false
+                        return@collect
+                    }
+                    resourceVersion.updateAndGet { previous -> maxOf(previous + 1, System.currentTimeMillis()) }
+                    // The app's context, not this service: the updater binds to the system with the context
+                    // it gets. Bound through the service, the binding went when the system ended the service
+                    // just after the request. The updater then unbound a binding that was gone, and the
+                    // "Service not registered" it threw ended the whole wear app.
+                    getUpdater(applicationContext)
                         .requestUpdate(BgGraphTileService::class.java)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    // Keep the collector for the next update if TileService was unbound.
+                    android.util.Log.w("AAPS", "BG tile update failed: ${e.javaClass.simpleName}")
                 }
+            }
         }
     }
 
@@ -138,21 +151,25 @@ class BgGraphTileService : TileService() {
         val heightPx = resources.displayMetrics.heightPixels
         val bitmap = createBitmap(widthPx, heightPx)
         val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        bitmap.recycle()
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+        } finally {
+            bitmap.recycle()
+        }
         return stream.toByteArray()
     }
 
-    private fun renderAndCache(data: ComplicationData) {
+    private fun renderBytes(data: ComplicationData): ByteArray {
         val widthPx = resources.displayMetrics.widthPixels
         val heightPx = resources.displayMetrics.heightPixels
         val bitmap = renderTileBitmap(data, widthPx, heightPx)
         val stream = ByteArrayOutputStream()
-        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        bitmap.recycle()
-        val bytes = stream.toByteArray()
-        cachedBytes.set(bytes)
-        if (!initialRender.isCompleted) initialRender.complete(bytes)
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream))
+            return stream.toByteArray()
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun buildLayout(): LayoutElementBuilders.LayoutElement =

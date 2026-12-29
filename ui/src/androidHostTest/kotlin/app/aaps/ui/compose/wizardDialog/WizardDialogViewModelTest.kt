@@ -8,6 +8,8 @@ import app.aaps.core.data.model.TrendArrow
 import app.aaps.core.data.time.T
 import app.aaps.core.interfaces.automation.Automation
 import app.aaps.core.interfaces.bolus.WizardExecutor
+import app.aaps.core.interfaces.clientcontrol.ActionProgress
+import app.aaps.core.interfaces.clientcontrol.FailureReason
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.constraints.ConstraintsChecker
 import app.aaps.core.interfaces.db.PersistenceLayer
@@ -24,6 +26,7 @@ import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.resources.ResourceHelper
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.events.EventAutosensCalculationFinished
+import app.aaps.core.interfaces.rx.events.EventShowDialog
 import app.aaps.core.interfaces.utils.DateUtil
 import app.aaps.core.interfaces.utils.DecimalFormatter
 import app.aaps.core.keys.BooleanKey
@@ -34,6 +37,7 @@ import app.aaps.core.objects.runningMode.RunningModeGuard
 import app.aaps.core.objects.wizard.BolusWizard
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -205,6 +209,54 @@ internal class WizardDialogViewModelTest {
         assertThat(calculation(used)[NOTES]).isEqualTo("test5415")
     }
 
+    @Test
+    fun `a pending or unavailable preview never offers the old summary`() {
+        val wizards = givenWizardsThatCalculate()
+        sut.updateNotes("first")
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(sut.uiState.value.hasResult).isTrue()
+        whenever(wizards.single().carbs).thenReturn(10)
+        assertThat(sut.hasAction()).isTrue()
+        persistenceLayer.stub {
+            onBlocking { getTemporaryTargetActiveAt(any()) } doSuspendableAnswer { delay(1000); null }
+        }
+        sut.updateNotes("new")
+        assertThat(sut.hasAction()).isFalse()
+        assertThat(sut.uiState.value.okVisible).isFalse()
+        mainDispatcher.scheduler.runCurrent()
+        assertThat(sut.uiState.value.hasResult).isFalse()
+        assertThat(sut.getConfirmationSummary()).isEmpty()
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(sut.uiState.value.hasResult).isTrue()
+        whenever(profileRepository.profile).thenReturn(MutableStateFlow(null))
+        sut.updateNotes("profile missing")
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(sut.uiState.value.hasResult).isFalse()
+        assertThat(sut.getConfirmationSummary()).isEmpty()
+    }
+
+    @Test
+    fun `focus with identical inputs keeps a valid preview and changed input recalculates`() {
+        val wizards = givenWizardsThatCalculate()
+        sut.updateNotes("first")
+        mainDispatcher.scheduler.advanceUntilIdle()
+        with(sut.uiState.value) {
+            sut.updateBg(bg)
+            sut.updateCarbs(carbs)
+            sut.updateCarbsType(carbsType)
+            sut.updateCarbTime(carbTime)
+            sut.updateDirectCorrection(directCorrection)
+            sut.updatePercentage(percentage)
+            sut.selectProfile(selectedProfileIndex)
+            sut.updateNotes(notes)
+        }
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(wizards).hasSize(1)
+        sut.updateNotes("second")
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(wizards).hasSize(2)
+    }
+
     /** Every calculation gets its own wizard, whose `doCalc` returns itself. Returns them in the order made. */
     private fun givenWizardsThatCalculate(): List<BolusWizard> {
         // Only after initialize() has run with no profile store, so it does not need everything a real start does
@@ -230,6 +282,89 @@ internal class WizardDialogViewModelTest {
     /** The arguments of the `doCalc` of [wizard]. */
     private fun calculation(wizard: BolusWizard): Array<Any?> =
         mockingDetails(wizard).invocations.single { it.method.name == "doCalc" }.arguments
+
+    private fun readyPreview() {
+        val wizards = givenWizardsThatCalculate()
+        sut.updateNotes("synthetic")
+        mainDispatcher.scheduler.advanceUntilIdle()
+        whenever(wizards.single().carbs).thenReturn(10)
+        whenever(rh.gs(any<app.aaps.core.keys.interfaces.TextRef>())).thenReturn("fixture")
+        assertThat(sut.hasAction()).isTrue()
+    }
+
+    private fun confirmations() = mockingDetails(rxBus).invocations
+        .filter { it.method.name == "send" }.mapNotNull { it.arguments[0] as? EventShowDialog.OkCancel }
+
+    private fun calls(name: String) = mockingDetails(wizardExecutor).invocations.filter { it.method.name == name }
+
+    @Test
+    fun `a delayed prepare and multiple taps create one dialog and one confirmed action`() = runTest {
+        readyPreview()
+        val reply = CompletableDeferred<ActionProgress>()
+        wizardExecutor.stub { onBlocking { prepare(any(), any()) } doSuspendableAnswer { reply.await() } }
+        whenever(wizardExecutor.commit(any(), any(), any(), any(), any())).thenReturn(ActionProgress.Applied)
+        sut.deliverManualWizard()
+        sut.deliverManualWizard()
+        assertThat(calls("prepare")).hasSize(1)
+        assertThat(confirmations()).isEmpty()
+        reply.complete(ActionProgress.Prepared(71L))
+        mainDispatcher.scheduler.runCurrent()
+        sut.deliverManualWizard()
+        assertThat(calls("prepare")).hasSize(1)
+        val dialog = confirmations().single()
+        dialog.onOk()
+        dialog.onOk()
+        dialog.onCancel?.invoke()
+        assertThat(calls("commit").single().arguments[0]).isEqualTo(71L)
+        assertThat(calls("discard")).isEmpty()
+    }
+
+    @Test
+    fun `cancellation releases only that ticket and an old dialog cannot confirm another one`() = runTest {
+        readyPreview()
+        whenever(wizardExecutor.prepare(any(), any())).thenReturn(ActionProgress.Prepared(1L), ActionProgress.Prepared(2L))
+        sut.deliverManualWizard()
+        val first = confirmations().single()
+        first.onCancel?.invoke()
+        first.onCancel?.invoke()
+        sut.deliverManualWizard()
+        first.onOk()
+        assertThat(confirmations()).hasSize(2)
+        assertThat(calls("discard").single().arguments[0]).isEqualTo(1L)
+        assertThat(calls("commit")).isEmpty()
+        mainDispatcher.scheduler.advanceUntilIdle()
+        confirmations().last().onOk()
+        assertThat(calls("discard").map { it.arguments[0] }).containsExactly(1L, 2L)
+        assertThat(calls("commit")).isEmpty()
+        assertThat(sut.submission.value).isNull()
+    }
+
+    @Test
+    fun `late preparation after a change cannot confirm the old input or retry on lost reply`() = runTest {
+        readyPreview()
+        val reply = CompletableDeferred<ActionProgress>()
+        wizardExecutor.stub { onBlocking { prepare(any(), any()) } doSuspendableAnswer { reply.await() } }
+        sut.deliverManualWizard()
+        sut.updateNotes("edit")
+        reply.complete(ActionProgress.Prepared(123L))
+        mainDispatcher.scheduler.runCurrent()
+        assertThat(calls("discard").single().arguments[0]).isEqualTo(123L)
+        assertThat(confirmations()).isEmpty()
+        assertThat(sut.submission.value).isNull()
+        assertThat(calls("commit")).isEmpty()
+        assertThat(calls("prepare")).hasSize(1)
+    }
+
+    @Test
+    fun `an unconfirmed remote reply never retries on its own`() = runTest {
+        readyPreview()
+        whenever(wizardExecutor.prepare(any(), any())).thenReturn(ActionProgress.Unconfirmed(FailureReason.NotReachable))
+        sut.deliverManualWizard()
+        mainDispatcher.scheduler.advanceUntilIdle()
+        assertThat(calls("prepare")).hasSize(1)
+        assertThat(calls("commit")).isEmpty()
+        assertThat(sut.submission.value).isNull()
+    }
 
     @Test
     fun `updateNotes and toggleAlarm update the state`() {

@@ -28,14 +28,41 @@ class NotificationReaderPluginTest : TestBaseWithProfile() {
 
     @BeforeEach
     fun setup() {
-        // construction runs loadPackageConfig() (falls back to an empty config when the asset/pref is absent)
+        whenever(preferences.get(StringNonKey.NotificationReaderPackages)).thenReturn(bundledDefinitions)
+        val assets = mock<AssetManager>()
+        whenever(context.assets).thenReturn(assets)
+        whenever(assets.open("notification_reader_packages.json")).thenAnswer { bundledDefinitions.byteInputStream() }
         notificationReaderPlugin = NotificationReaderPlugin(rh, aapsLogger, preferences, config, context, mock())
     }
 
     @Test
     fun `plugin is created and exposes a package config`() {
         assertThat(notificationReaderPlugin).isNotNull()
-        assertThat(notificationReaderPlugin.packageConfig).isNotNull()
+        verify(preferences, never()).get(StringNonKey.NotificationReaderPackages)
+        assertThat(notificationReaderPlugin.packageConfig.version).isEqualTo(3)
+        repeat(30) { assertThat(notificationReaderPlugin.packageConfig.version).isEqualTo(3) }
+        verify(preferences).get(StringNonKey.NotificationReaderPackages)
+    }
+
+    @Test fun brokenCacheFallsBackToBundledDefinitions() {
+        whenever(preferences.get(StringNonKey.NotificationReaderPackages)).thenReturn("{")
+        assertThat(notificationReaderPlugin.packageConfig.version).isEqualTo(3)
+        verify(preferences).put(StringNonKey.NotificationReaderPackages, bundledDefinitions)
+    }
+
+    @Test fun failedOrCancelledRefreshCannotDisplaceLastGoodDefinitions() = kotlinx.coroutines.test.runTest {
+        val plugin = notificationReaderPlugin
+        val fresh = bundledDefinitions.replace("\"version\": 3", "\"version\": 4")
+        assertThat(plugin.updateDefinitionsFromRemote { fresh }).isTrue()
+        assertThat(plugin.updateDefinitionsFromRemote { "{bad" }).isFalse()
+        assertThat(plugin.updateDefinitionsFromRemote { "a".repeat(262145) }).isFalse()
+        assertThat(plugin.updateDefinitionsFromRemote { bundledDefinitions }).isTrue()
+        try {
+            plugin.updateDefinitionsFromRemote { throw kotlinx.coroutines.CancellationException() }
+            error("Cancellation swallowed")
+        } catch (_: kotlinx.coroutines.CancellationException) { }
+        assertThat(plugin.packageConfig.version).isEqualTo(4)
+        verify(preferences).put(StringNonKey.NotificationReaderPackages, fresh)
     }
 
     @Test

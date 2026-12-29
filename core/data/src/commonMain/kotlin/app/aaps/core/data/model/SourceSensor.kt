@@ -63,6 +63,8 @@ enum class SourceSensor(val text: String, val aliases: Set<String> = emptySet())
     COB_PREDICTION("COBPrediction"),
     UAM_PREDICTION("UAMPrediction"),
     ZT_PREDICTION("ZTPrediction"),
+    // Keep direct BLE readings distinct from SI App and from imported sensor data.
+    SIBIONICS_NATIVE("SibionicsNative"),
     ;
 
     companion object {

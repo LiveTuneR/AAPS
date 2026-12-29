@@ -13,6 +13,20 @@ import org.skyscreamer.jsonassert.JSONAssert
 
 class TriggerAutosensValueTest : TriggerTestBase() {
 
+    @Test fun malformedObservationCannotTriggerAnAutomation() = runTest {
+        whenever(preferences.get(DoubleKey.AutosensMax)).thenReturn(1.2)
+        whenever(preferences.get(DoubleKey.AutosensMin)).thenReturn(0.7)
+        val row = generateAutosensData()
+        row.autosensResult = app.aaps.core.interfaces.aps.AutosensResult(invalidInput = true)
+        whenever(autosensDataStore.getLastAutosensData(anyOrNull(), anyOrNull(), anyOrNull())).thenReturn(row)
+        val trigger = TriggerAutosensValue(triggerDeps)
+        trigger.autosens.value = 100.0
+        for (comparison in Comparator.Compare.entries) {
+            trigger.comparator.value = comparison
+            assertThat(trigger.shouldRun()).isFalse()
+        }
+    }
+
     @Test fun shouldRunTest() = runTest {
         whenever(preferences.get(DoubleKey.AutosensMax)).thenReturn(1.2)
         whenever(preferences.get(DoubleKey.AutosensMin)).thenReturn(0.7)

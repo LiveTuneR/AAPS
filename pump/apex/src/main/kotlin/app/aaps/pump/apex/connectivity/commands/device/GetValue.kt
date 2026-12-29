@@ -16,7 +16,7 @@ class GetValue(
 
     override val paddingValue: Int
         get() = when (value) {
-            Value.LatestBoluses -> 0x01
+            Value.LatestBoluses, Value.ShadowDays -> 0x01
             else -> 0xAA
         }
 
@@ -29,6 +29,9 @@ class GetValue(
 
         /** Pump alarms, returns latest 20 ones */
         Alarms(false, 0x03, 0x55),
+
+        /** Read-only refill journal. Never use the control group for this object. */
+        RefillHistory(false, 0x04, 0x55),
 
         /** Latest TDDs */
         TDDs(false, 0x06, 0x55),
@@ -44,6 +47,9 @@ class GetValue(
 
         /** Latest boluses */
         LatestBoluses(false, 0x21),
+
+        /** Newest daily counters, read only. Independent of the full TDD import. */
+        ShadowDays(false, 0x26),
 
         /** Latest temporary basals, proto >=4.11 */
         LatestTemporaryBasals(false, 0x27),

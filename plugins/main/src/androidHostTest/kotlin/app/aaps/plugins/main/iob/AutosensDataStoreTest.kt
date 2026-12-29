@@ -1749,6 +1749,31 @@ class AutosensDataStoreTest : TestBaseWithProfile() {
                 GV(raw = 0.0, noise = 0.0, value = value, timestamp = time, sourceSensor = SourceSensor.UNKNOWN, trendArrow = TrendArrow.FLAT)
             }
 
+    @Test fun previousSensorKeepsItsIdentityOnFiveMinuteGrid() {
+        val readings = List(5) { index ->
+            GV(raw = 0.0, noise = 0.0, value = 110.0 - index, timestamp = now - index * 300_000L,
+                sourceSensor = if (index < 2) SourceSensor.AIDEX else SourceSensor.DEXCOM_G6, trendArrow = TrendArrow.FLAT)
+        }
+        autosensDataStore.bgReadings = readings
+        autosensDataStore.createBucketedData(aapsLogger, dateUtil)
+        val result = checkNotNull(autosensDataStore.getBucketedDataTableCopy())
+        assertThat(result.map { it.sourceSensor }).containsExactlyElementsIn(readings.map { it.sourceSensor }).inOrder()
+        assertThat(result.map { it.value }).containsExactlyElementsIn(readings.map { it.value }).inOrder()
+    }
+
+    @Test fun interpolationDoesNotInventASensorAcrossASwitch() {
+        val newest = T.mins(48).msecs()
+        for (last in listOf(SourceSensor.AIDEX, SourceSensor.DEXCOM_G6)) {
+            val store = AutosensDataStoreObject()
+            store.bgReadings = readingsForRecalculatedPath(newest).mapIndexed { i, gv ->
+                gv.copy(sourceSensor = if (i == 3) last else SourceSensor.AIDEX)
+            }
+            store.createBucketedData(aapsLogger, dateUtil)
+            val point = checkNotNull(store.getBucketedDataTableCopy()).single { it.timestamp == newest - 900_000L }
+            assertThat(point.sourceSensor).isEqualTo(if (last == SourceSensor.AIDEX) last else SourceSensor.UNKNOWN)
+        }
+    }
+
     @Test
     fun newestReadingIsKeptWhenTheGridPointIsJustAfterIt() {
         val newest = T.mins(48).msecs()

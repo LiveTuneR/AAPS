@@ -11,17 +11,18 @@ import androidx.work.WorkManager
 import app.aaps.core.interfaces.receivers.Intents
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.core.utils.receivers.DataInbox
+import app.aaps.core.utils.receivers.Inbox
 import app.aaps.plugins.source.AidexPlugin
 import app.aaps.plugins.source.DexcomInbox
 import app.aaps.plugins.source.GlimpPlugin
-import app.aaps.plugins.source.MM640gPlugin
-import app.aaps.plugins.source.PatchedSiAppPlugin
-import app.aaps.plugins.source.PatchedSinoAppPlugin
-import app.aaps.plugins.source.PoctechPlugin
-import app.aaps.plugins.source.SyaiPlugin
+import app.aaps.plugins.source.MM640gInbox
+import app.aaps.plugins.source.PatchedSiAppInbox
+import app.aaps.plugins.source.PatchedSinoAppInbox
+import app.aaps.plugins.source.PoctechInbox
+import app.aaps.plugins.source.SyaiInbox
 import app.aaps.plugins.source.TomatoPlugin
 import app.aaps.plugins.source.XdripInbox
-import app.aaps.plugins.source.instara.InstaraPlugin
+import app.aaps.plugins.source.instara.InstaraInbox
 import app.aaps.plugins.sync.smsCommunicator.SmsInbox
 import app.aaps.shared.tests.TestBase
 import com.google.common.truth.Truth.assertThat
@@ -36,6 +37,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 
@@ -107,6 +109,15 @@ class DataReceiverTest : TestBase() {
         verify(dataInbox).putAndEnqueue(eq(DexcomInbox), eq(bundle))
     }
 
+    /** These apps send a JSON text of any length, and WorkManager refuses more than 10 KB of inline data. */
+    @ParameterizedTest(name = "{0} routes to an inbox")
+    @MethodSource("inboxRoutes")
+    fun `source with a JSON text routes to its inbox`(action: String, slot: Inbox<Bundle>) {
+        dataReceiver.processIntent(context, createIntent(action))
+        verify(dataInbox).putAndEnqueue(eq(slot), eq(bundle))
+        verify(workManager, never()).enqueueUniqueWork(any(), any(), any<OneTimeWorkRequest>())
+    }
+
     // ---- Inline-Data worker routing ----
 
     @ParameterizedTest(name = "{0} routes to {1}")
@@ -117,7 +128,7 @@ class DataReceiverTest : TestBase() {
 
     @Test
     fun `inline source action does not touch the inbox`() {
-        dataReceiver.processIntent(context, createIntent(Intents.POCTECH_BG))
+        dataReceiver.processIntent(context, createIntent(Intents.GLIMP_BG))
         verify(dataInbox, never()).putAndEnqueue(any(), any())
     }
 
@@ -125,6 +136,87 @@ class DataReceiverTest : TestBase() {
     fun `inbox action does not enqueue inline work`() {
         dataReceiver.processIntent(context, createIntent(Intents.ACTION_NEW_BG_ESTIMATE))
         verify(workManager, never()).enqueueUniqueWork(any(), any(), any<OneTimeWorkRequest>())
+    }
+
+    @Test
+    @Suppress("RestrictedApi")
+    fun `Lumiflex diagnostic timestamps cannot replace the original reading time`() {
+        val sample = System.currentTimeMillis() - 300000L
+        val source = "com.microtechmd.cgms.aidex.SourceApp"
+        val sent = "com.microtechmd.cgms.aidex.SentAt"
+        whenever(bundle.getString(source)).thenReturn("Lumiflex")
+        whenever(bundle.getLong(sent, 0L)).thenReturn(sample + 17000L)
+        whenever(bundle.containsKey(Intents.AIDEX_TIMESTAMP)).thenReturn(true)
+        whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP)).thenReturn(sample)
+        whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP, 0L)).thenReturn(sample)
+        dataReceiver.processIntent(context, createIntent(Intents.AIDEX_NEW_BG_ESTIMATE))
+        val captor = argumentCaptor<OneTimeWorkRequest>()
+        verify(workManager).enqueueUniqueWork(eq("data"), eq(ExistingWorkPolicy.APPEND_OR_REPLACE), captor.capture())
+        val request = captor.firstValue.workSpec
+        assertThat(request.workerClassName).isEqualTo(AidexPlugin.AidexWorker::class.java.name)
+        assertThat(request.expedited).isTrue()
+        assertThat(request.input.getLong(Intents.AIDEX_TIMESTAMP, 0L)).isEqualTo(sample)
+        assertThat(request.input.keyValueMap.keys).containsNoneOf(sent, source)
+        val metrics = app.aaps.core.data.diagnostics.EnergyRuntimeCounters.snapshot()["durations"] as Map<*, *>
+        assertThat(metrics.keys).contains("lumiflex.sampleToSend")
+        assertThat(metrics.keys).contains("lumiflex.sendToReceive")
+    }
+
+    @Test
+    @Suppress("RestrictedApi")
+    fun `Lumi RC5 live plus six historical readings keep distinct times and no sender identity in the queue`() {
+        val t = System.currentTimeMillis() - 3_000L
+        val ages = listOf(0, 7, 6, 5, 4, 3, 2)
+        val source = "com.microtechmd.cgms.aidex.SourceApp"
+        val sent = "com.microtechmd.cgms.aidex.SentAt"
+        whenever(bundle.getString(source)).thenReturn("Lumiflex")
+        whenever(bundle.getLong(sent, 0L)).thenReturn(t + 100L)
+        whenever(bundle.getString(Intents.AIDEX_BG_TYPE)).thenReturn("mg/dl")
+        for (age in ages) {
+            val time = t - age * 60_000L
+            whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP)).thenReturn(time)
+            whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP, 0L)).thenReturn(time)
+            whenever(bundle.getDouble(Intents.AIDEX_BG_VALUE)).thenReturn(125.0 - age)
+            whenever(bundle.getString(Intents.AIDEX_BG_SLOPE_NAME)).thenReturn(if (age == 0) "Flat" else "NONE")
+            dataReceiver.processIntent(context, createIntent("com.microtechmd.cgms.aidex.action.BgEstimate"))
+        }
+        val captor = argumentCaptor<OneTimeWorkRequest>()
+        verify(workManager, times(ages.size)).enqueueUniqueWork(eq("data"), eq(ExistingWorkPolicy.APPEND_OR_REPLACE), captor.capture())
+        captor.allValues.zip(ages).forEach { (request, age) ->
+            val work = request.workSpec
+            assertThat(work.workerClassName).isEqualTo(AidexPlugin.AidexWorker::class.java.name)
+            assertThat(work.expedited).isTrue()
+            val input = work.input
+            assertThat(input.getLong("com.microtechmd.cgms.aidex.Time", 0L)).isEqualTo(t - age * 60_000L)
+            assertThat(input.getString("com.microtechmd.cgms.aidex.BgType")).isEqualTo("mg/dl")
+            assertThat(input.getDouble("com.microtechmd.cgms.aidex.BgValue", 0.0)).isEqualTo(125.0 - age)
+            assertThat(input.getString("com.microtechmd.cgms.aidex.BgSlopeName")).isEqualTo(if (age == 0) "Flat" else "NONE")
+            assertThat(input.keyValueMap.keys).containsNoneOf(source, sent, Intents.AIDEX_SENSOR_ID, Intents.AIDEX_TRANSMITTER_SN)
+        }
+        verify(bundle, never()).keySet()
+    }
+
+    @Test
+    @Suppress("RestrictedApi")
+    fun `unreadable AiDEX tokens do not become valid units or prevent the fault flag reaching the worker`() {
+        whenever(bundle.getString(Intents.AIDEX_BG_TYPE)).thenReturn("mg/dl" + " ".repeat(12000))
+        whenever(bundle.getString(Intents.AIDEX_BG_SLOPE_NAME)).thenReturn("X".repeat(12000))
+        whenever(bundle.getBoolean(Intents.EXTRA_SIGNAL_LOST)).thenReturn(true)
+        dataReceiver.processIntent(context, createIntent(Intents.AIDEX_NEW_BG_ESTIMATE))
+        val captor = argumentCaptor<OneTimeWorkRequest>()
+        verify(workManager).enqueueUniqueWork(eq("data"), eq(ExistingWorkPolicy.APPEND_OR_REPLACE), captor.capture())
+        val input = captor.firstValue.workSpec.input
+        assertThat(input.getString(Intents.AIDEX_BG_TYPE)).isNull()
+        assertThat(input.getString(Intents.AIDEX_BG_SLOPE_NAME)).isNull()
+        assertThat(input.getBoolean(Intents.EXTRA_SIGNAL_LOST, false)).isTrue()
+    }
+
+    @Test
+    fun `missing or invalid Lumiflex metadata never intercepts the live reading`() {
+        whenever(bundle.getString("com.microtechmd.cgms.aidex.SourceApp")).thenReturn("Lumiflex")
+        whenever(bundle.getLong("com.microtechmd.cgms.aidex.SentAt", 0L)).thenReturn(Long.MAX_VALUE)
+        whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP, 0L)).thenReturn(1L)
+        assertRoutesToWorker(Intents.AIDEX_NEW_BG_ESTIMATE, AidexPlugin.AidexWorker::class.java)
     }
 
     // ---- Guard rails ----
@@ -147,17 +239,22 @@ class DataReceiverTest : TestBase() {
     companion object {
 
         @JvmStatic
+        fun inboxRoutes(): List<Arguments> = listOf(
+            Arguments.of(Intents.POCTECH_BG, PoctechInbox),
+            Arguments.of(Intents.NS_EMULATOR, MM640gInbox),
+            Arguments.of(Intents.OTTAI_APP, SyaiInbox),
+            Arguments.of(Intents.OTTAI_APP_CN, SyaiInbox),
+            Arguments.of(Intents.SYAI_APP, SyaiInbox),
+            Arguments.of(Intents.SI_APP, PatchedSiAppInbox),
+            Arguments.of(Intents.SIB_APP, PatchedSiAppInbox),
+            Arguments.of(Intents.SINO_APP, PatchedSinoAppInbox),
+            Arguments.of(Intents.INSTARA_APP, InstaraInbox),
+        )
+
+        @JvmStatic
         fun inlineRoutes(): List<Arguments> = listOf(
-            Arguments.of(Intents.POCTECH_BG, PoctechPlugin.PoctechWorker::class.java),
             Arguments.of(Intents.GLIMP_BG, GlimpPlugin.GlimpWorker::class.java),
             Arguments.of(Intents.TOMATO_BG, TomatoPlugin.TomatoWorker::class.java),
-            Arguments.of(Intents.NS_EMULATOR, MM640gPlugin.MM640gWorker::class.java),
-            Arguments.of(Intents.OTTAI_APP, SyaiPlugin.SyaiWorker::class.java),
-            Arguments.of(Intents.OTTAI_APP_CN, SyaiPlugin.SyaiWorker::class.java),
-            Arguments.of(Intents.SYAI_APP, SyaiPlugin.SyaiWorker::class.java),
-            Arguments.of(Intents.SI_APP, PatchedSiAppPlugin.PatchedSiAppWorker::class.java),
-            Arguments.of(Intents.SINO_APP, PatchedSinoAppPlugin.PatchedSinoAppWorker::class.java),
-            Arguments.of(Intents.INSTARA_APP, InstaraPlugin.InstaraWorker::class.java),
             Arguments.of(Intents.AIDEX_NEW_BG_ESTIMATE, AidexPlugin.AidexWorker::class.java),
         )
     }

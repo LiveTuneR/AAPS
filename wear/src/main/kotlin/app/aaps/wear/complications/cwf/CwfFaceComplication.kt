@@ -18,6 +18,7 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.wear.R
 import app.aaps.wear.complications.ComplicationAction
+import app.aaps.wear.complications.ComplicationDemand
 import app.aaps.wear.complications.ComplicationTapActivity
 import app.aaps.wear.complications.ModernBaseComplicationProviderService
 import app.aaps.wear.complications.cwf.CwfFaceComplication.Companion.LANDING_BIAS_MS
@@ -82,11 +83,8 @@ open class CwfFaceComplication : ModernBaseComplicationProviderService() {
          * itself and never asks, and neither does any other face. [CwfComplicationUpdater] renders
          * nothing while this is stale - see its `demandActive`.
          */
-        @Volatile internal var lastRequestMs = 0L
-            private set
-
-        /** Called when a request arrives after a quiet spell, so an idle updater can start at once. */
-        @Volatile internal var onDemandResumed: (() -> Unit)? = null
+        internal val demand = ComplicationDemand()
+        internal val lastRequestMs: Long get() = demand.lastRequestMs
 
         /**
          * Records a request; wakes the updater when it had gone idle.
@@ -101,14 +99,7 @@ open class CwfFaceComplication : ModernBaseComplicationProviderService() {
                 aapsLogger?.debug(LTag.WEAR, "CwfFaceComplication: request after the runtime let go, not demand")
                 return
             }
-            noteDemand()
-        }
-
-        private fun noteDemand() {
-            val now = System.currentTimeMillis()
-            val wasIdle = !CwfComplicationUpdater.demandActive(lastRequestMs, now)
-            lastRequestMs = now
-            if (wasIdle) onDemandResumed?.invoke()
+            demand.requested()
         }
 
         /**
@@ -139,7 +130,7 @@ open class CwfFaceComplication : ModernBaseComplicationProviderService() {
             bindingsKnown = true
             activeSlots += slot
             aapsLogger.debug(LTag.WEAR, "CwfFaceComplication: slot $slot activated, ${activeSlots.size} active")
-            noteDemand()
+            demand.requested()
         }
 
         internal fun noteDeactivated(slot: String, aapsLogger: AAPSLogger) {
@@ -151,7 +142,7 @@ open class CwfFaceComplication : ModernBaseComplicationProviderService() {
             // restart the runtime does not replay activations, and a deactivation still means the
             // face is going away.
             if (activeSlots.isEmpty() && lastRequestMs != 0L) {
-                lastRequestMs = 0L
+                demand.clear()
                 aapsLogger.debug(LTag.WEAR, "CwfFaceComplication: no slot left, demand ends")
             }
         }
@@ -252,17 +243,21 @@ open class CwfFaceComplication : ModernBaseComplicationProviderService() {
         /** Rounds a frame towards the second after it rather than the one before. */
         private const val LANDING_BIAS_MS = 150L
 
-        internal fun pipeline(context: Context, aapsLogger: AAPSLogger): CwfFramePipeline =
-            framePipeline ?: CwfFramePipeline(
-                context = context.applicationContext,
+        internal fun pipeline(context: Context, aapsLogger: AAPSLogger): CwfFramePipeline {
+            framePipeline?.let { return it }
+            // The provider outlives the service that answered the first request.
+            val app = context.applicationContext
+            return CwfFramePipeline(
+                context = app,
                 aapsLogger = aapsLogger,
                 watchFaceProvider = {
                     warmWatchFace ?: CustomWatchface().also {
-                        it.prepareForRendering(context)
+                        it.prepareForRendering(app)
                         warmWatchFace = it
                     }
                 }
             ).also { framePipeline = it }
+        }
 
         internal fun queue(aapsLogger: AAPSLogger): CwfFrameQueue =
             frameQueue ?: CwfFrameQueue(aapsLogger).also { frameQueue = it }

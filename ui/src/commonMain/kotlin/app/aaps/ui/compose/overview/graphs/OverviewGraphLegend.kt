@@ -141,7 +141,7 @@ internal fun GlucoseGraphLegend(graph: GraphViewModel, state: BgInfoUiState, for
     if (forecast) OverviewLegendItem(stringResource(UiStrings.apex8_forecast), null, color.iobPrediction, LegendMark.DASH)
     if (target.isNotBlank()) OverviewLegendItem(stringResource(UiStrings.apex8_target), target, AapsTheme.elementColors.tempTarget)
     if (limits.lowMark.isFinite() && limits.highMark.isFinite() && limits.highMark > limits.lowMark) {
-        OverviewLegendItem(stringResource(UiStrings.apex8_range), number(limits.lowMark) + "–" + number(limits.highMark), color.graphBgInRange, LegendMark.BAND)
+        OverviewLegendItem(stringResource(UiStrings.apex8_range), number(limits.lowMark) + "–" + number(limits.highMark), color.bgInRange, LegendMark.BAND)
     }
 }
 

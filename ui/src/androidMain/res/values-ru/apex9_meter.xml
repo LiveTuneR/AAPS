@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_meter_open">Проверить запись глюкометра BLE</string>
+    <string name="apex9_meter_title">Последняя запись глюкометра</string>
+    <string name="apex9_meter_intro">Выберите свой глюкометр из сопряжённых устройств. Будет запрошена одна запись по стандарту Bluetooth Glucose Service.</string>
+    <string name="apex9_meter_notice">Только просмотр. Сверьте число, единицы и время с экраном прибора. Поля и журнал не меняются.</string>
+    <string name="apex9_meter_none">Нет сопряжённых BLE-устройств. Проверьте Bluetooth и сопряжение в настройках телефона.</string>
+    <string name="apex9_meter_access">Нужен доступ к устройствам поблизости. Можно ввести показание вручную.</string>
+    <string name="apex9_meter_loading">Чтение записи…</string>
+    <string name="apex9_meter_record">Часы прибора · %1$s · № %2$d</string>
+    <string name="apex9_meter_empty">Прибор не вернул записей.</string>
+    <string name="apex9_meter_unsupported">Прибор не поддерживает стандартный запрос последней записи.</string>
+    <string name="apex9_meter_failed">Не удалось получить подтверждённую запись. Проверьте подключение и показание на самом приборе.</string>
+    <string name="apex9_meter_invalid">Проверьте запись на приборе. Получены неполные или противоречивые данные либо статус ошибки.</string>
+    <string name="apex9_meter_timeout">Время ожидания истекло. Подключение закрыто.</string>
+    <string name="apex9_meter_stop">Остановить чтение</string>
+    <string name="apex9_meter_close">Закрыть</string>
+    <string name="apex9_meter_mmol">ммоль/л</string>
+    <string name="apex9_meter_mg">мг/дл</string>
+</resources>

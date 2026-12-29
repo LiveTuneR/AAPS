@@ -18,6 +18,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performSemanticsAction
 import app.aaps.core.interfaces.profile.ProfileUtil
 import app.aaps.core.keys.StringKey
@@ -59,6 +61,25 @@ class MorePreferenceComponentsTest {
         ) {
             PreviewTheme { block() }
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp")
+    fun longListDescriptionCannotPushOptionsOutOfTheDialog() {
+        var selected = ""
+        render {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.5f)
+            ) {
+                ListPreference(value = "one", onValueChange = { selected = it }, values = listOf("one", "two"),
+                    title = { Text("Choices") }, dialogSummary = "A long explanation. ".repeat(42))
+            }
+        }
+        compose.onNodeWithText("Choices").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.onNodeWithText("two").assertIsDisplayed().performClick()
+        assertThat(selected).isEqualTo("two")
     }
 
     @Test

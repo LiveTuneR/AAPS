@@ -17,7 +17,6 @@ import androidx.compose.ui.test.performScrollTo
 import app.aaps.core.interfaces.overview.graph.BgDataPoint
 import app.aaps.core.interfaces.overview.graph.BgRange
 import app.aaps.core.interfaces.overview.graph.BgType
-import app.aaps.core.interfaces.overview.graph.TbrState
 import app.aaps.core.keys.BooleanNonKey
 import app.aaps.ui.R
 import app.aaps.ui.compose.main.TempTargetChipState
@@ -54,11 +53,18 @@ class EnhancedOverviewSectionTest {
     @Before fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
     @After fun tearDown() = Dispatchers.resetMain()
 
-    private fun render(history: Boolean, initiallyOpen: Boolean = false): AapsScreenFixture {
+    private fun render(history: Boolean, initiallyOpen: Boolean = false, forecast: ForecastReview? = null): AapsScreenFixture {
         val screen = AapsScreenFixture()
         whenever<Boolean>(screen.preferences.get(BooleanNonKey.OverviewEnhanced)).thenReturn(initiallyOpen)
         val vm = OverviewViewModelFixture(screen)
         whenever(screen.dateUtil.dateAndTimeString(any())).thenReturn("11:00")
+        whenever(screen.dateUtil.timeStringWithSeconds(any())).thenAnswer { invocation ->
+            when (invocation.arguments[0]) {
+                OverviewViewModelFixture.BG_TIMESTAMP -> "11:00:00"
+                OverviewViewModelFixture.BG_TIMESTAMP - 60_000L -> "10:59:00"
+                else -> "11:00:30"
+            }
+        }
         whenever(screen.dateUtil.dateAndTimeRangeString(any(), any())).thenReturn("10:00 – 11:00")
         if (history) {
             vm.withBg()
@@ -75,9 +81,9 @@ class EnhancedOverviewSectionTest {
         compose.setAapsContent(screen) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 EnhancedOverviewSection(
-                    graph, chips, status, OverviewSources(glucose = "Test sensor"),
+                    graph, chips, status, OverviewSources(glucose = "Test sensor", info = ApexOverviewInfo(forecast = forecast)),
                     profile = "Test profile", target = "", targetState = TempTargetChipState.None,
-                    mode = "", basalState = TbrState.NONE, basalText = "", smbSetting = false, pumpActivity = null
+                    mode = "", basalText = "", smbSetting = false, pumpActivity = null
                 )
             }
         }
@@ -118,6 +124,19 @@ class EnhancedOverviewSectionTest {
         }
         compose.onNodeWithTag("apex8-overview-toggle").performScrollTo().performClick()
         compose.onNodeWithTag("apex8-glucose-history").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ru-rRU-w320dp-h640dp")
+    fun lastSmbInputAndMeasurementAreLabelledSeparatelyWithoutGuessingNetworkDelay() {
+        val at = OverviewViewModelFixture.BG_TIMESTAMP
+        val report = ForecastReview(at + 30_000L, at - 60_000L, 112.0, 94.0, 88.0, null,
+            null, null, null, 0.0, null, SmbDisplayReason.NO_ADDITIONAL_NEED, false, false)
+        render(history = true, forecast = report)
+        val context: android.content.Context = RuntimeEnvironment.getApplication()
+        compose.onNodeWithText(context.getString(R.string.apex9_sensor_clocks, "11:00:00", "10:59:00", "11:00:30"))
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.apex9_sensor_grid_before)).performScrollTo().assertIsDisplayed()
     }
 
     @Test

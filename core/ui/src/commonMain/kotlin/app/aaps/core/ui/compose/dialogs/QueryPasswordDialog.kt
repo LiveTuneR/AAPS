@@ -49,10 +49,6 @@ fun QueryPasswordDialog(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
     AlertDialog(
         onDismissRequest = onCancel,
         icon = {
@@ -69,6 +65,8 @@ fun QueryPasswordDialog(
             )
         },
         text = {
+            // Request focus after the dialog content has attached the text field.
+            LaunchedEffect(Unit) { focusRequester.requestFocus() }
             OutlinedTextField(
                 value = passwordText,
                 onValueChange = { passwordText = it },

@@ -33,6 +33,20 @@ class TriggerWifiSsidTest : TriggerTestBase() {
         assertThat(t.shouldRun()).isFalse()
     }
 
+    @Test fun missingNetworkNameIsNotAComparisonAndDoesNotMeanDisconnected() = runTest {
+        val networkFlow = MutableStateFlow<NetworkStatus?>(NetworkStatus())
+        whenever(receiverStatusStore.networkStatusFlow).thenReturn(networkFlow)
+        for (comparison in Comparator.Compare.entries) {
+            val trigger = triggerFactory.triggerWifiSsid().setValue("home").comparator(comparison)
+            for (name in listOf("", " ", "<unknown ssid>", "<UNKNOWN SSID>")) {
+                networkFlow.value = NetworkStatus(wifiConnected = true, ssid = name)
+                assertThat(trigger.shouldRun()).isFalse()
+            }
+            networkFlow.value = NetworkStatus(wifiConnected = true, ssid = "home", ssidReadable = false)
+            assertThat(trigger.shouldRun()).isFalse()
+        }
+    }
+
     @Test fun copyConstructorTest() = runTest {
         val t: TriggerWifiSsid = triggerFactory.triggerWifiSsid().setValue("aSSID").comparator(Comparator.Compare.IS_EQUAL_OR_LESSER)
         val t1 = t.duplicate() as TriggerWifiSsid

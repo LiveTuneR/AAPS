@@ -24,7 +24,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.interfaces.overview.graph.BgDataPoint
 import app.aaps.core.interfaces.overview.graph.BolusType
-import app.aaps.core.interfaces.overview.graph.TbrState
 import app.aaps.core.keys.BooleanNonKey
 import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.LocalAapsScale
@@ -66,7 +65,6 @@ internal fun EnhancedOverviewSection(
     target: String,
     targetState: TempTargetChipState,
     mode: String,
-    basalState: TbrState,
     basalText: String,
     smbSetting: Boolean,
     pumpActivity: String?,
@@ -122,13 +120,18 @@ internal fun EnhancedOverviewSection(
         val date = LocalDateUtil.current
         // A sensor event can arrive between two ticks of the graph clock.
         val now = remember(tick, readings, buckets, bg.bgInfo?.timestamp) { date.now() }
-        val evidence = remember(readings, buckets, now) { overviewEvidence(readings, buckets, now) }
+        val timeline = remember(readings, buckets) { OverviewTimeline(readings, buckets) }
+        val evidence = remember(timeline, now) { timeline.at(now) }
         if (toolsOnly) {
             GlucoseEvidenceCard(evidence, bg.bgInfo?.timestamp, bg.timeAgoText, stale, sources, now)
             PumpDiagnosticSummary(sources.info)
             return@Column
         }
         ActivityPanel()
+        if (!LocalConfig.current.AAPSCLIENT) {
+            WatchObservations(graphViewModel)
+            ForecastPanel(graphViewModel, sources.info)
+        }
 
         val iob by chipsViewModel.iobUiState.collectAsStateWithLifecycle()
         val cob by chipsViewModel.cobUiState.collectAsStateWithLifecycle()
@@ -149,11 +152,6 @@ internal fun EnhancedOverviewSection(
             TempTargetChipState.Adjusted -> UiStrings.apex8_adjusted_target
             TempTargetChipState.None -> UiStrings.apex8_profile_target
         })
-        val basalKind = stringResource(when (basalState) {
-            TbrState.HIGH -> CoreUiStrings.tbr_state_above_profile
-            TbrState.LOW -> CoreUiStrings.tbr_state_below_profile
-            TbrState.NONE -> UiStrings.apex8_no_basal_difference
-        })
         val displayedAt = bg.bgInfo?.timestamp?.takeIf { it in 1..now }
         val rate = displayedAt?.let { overviewRateAt(basal.actualBasal, it) }
         val profileRate = displayedAt?.let { overviewRateAt(basal.profileBasal, it) }
@@ -165,7 +163,8 @@ internal fun EnhancedOverviewSection(
             sensitivity.isfTo.isNotBlank() && sensitivity.isfFrom.isNotBlank() ->
                 stringResource(UiStrings.apex8_isf_pair, sensitivity.isfTo, sensitivity.isfFrom)
             sensitivity.isfTo.isNotBlank() -> sensitivity.isfTo
-            else -> sensitivity.asText
+            // Autosens is a percentage, not an ISF. Use only a current loop value in this slot.
+            else -> sources.info.isfCurrent?.takeIf { it.isNotBlank() } ?: unknown
         }
         val entries = listOf(
             OverviewMetric(
@@ -183,8 +182,8 @@ internal fun EnhancedOverviewSection(
             OverviewMetric(
                 "sensitivity", IcAs, stringResource(UiStrings.apex8_isf_short), isf,
                 listOf(
-                    stringResource(UiStrings.apex8_isf_profile) to sensitivity.isfFrom,
-                    stringResource(UiStrings.apex8_isf_display) to sensitivity.isfTo
+                    stringResource(UiStrings.apex8_isf_profile) to sensitivity.isfFrom.ifBlank { sources.info.isfBase.orEmpty() },
+                    stringResource(UiStrings.apex8_isf_display) to sensitivity.isfTo.ifBlank { sources.info.isfCurrent.orEmpty() }
                 ), note = sensitivity.dialogText
             ),
             OverviewMetric(
@@ -196,7 +195,7 @@ internal fun EnhancedOverviewSection(
             ),
             OverviewMetric(
                 "basal", Icons.Default.Timeline, stringResource(UiStrings.apex8_basal),
-                basalText.ifBlank { basalKind },
+                basalText.ifBlank { unknown },
                 listOf(
                     stringResource(UiStrings.apex8_at_reading) to displayedAt?.let { date.dateAndTimeString(it) },
                     stringResource(UiStrings.apex8_graph_rate) to rate?.let { stringResource(CoreUiStrings.pump_base_basal_rate, it) },
@@ -362,6 +361,7 @@ private fun GlucoseEvidenceCard(
                 Icon(if (showReadings) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
             }
             if (!showReadings) return@Column
+            CgmAppButton()
             if (stale || displayedAt == null || displayedAt !in 1..now) {
                 val status = when {
                     displayedAt == null -> UiStrings.apex8_no_glucose
@@ -384,6 +384,20 @@ private fun GlucoseEvidenceCard(
                 pointText(evidence.lastBucket)
             )
             Text(stringResource(UiStrings.apex8_graph_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            sources.info.forecast?.let { review ->
+                if (!stale) evidence.sensorTiming(review.sampleAt, review.calculatedAt, now)?.let { timing ->
+                    EvidenceField(stringResource(UiStrings.apex9_sensor_timing),
+                        stringResource(UiStrings.apex9_sensor_clocks, date.timeStringWithSeconds(timing.reading),
+                            date.timeStringWithSeconds(timing.input), date.timeStringWithSeconds(timing.calculated)))
+                    val note = when {
+                        timing.newerThanCalculation -> UiStrings.apex9_sensor_after
+                        timing.reading > timing.input -> UiStrings.apex9_sensor_grid_before
+                        timing.reading < timing.input -> UiStrings.apex9_sensor_grid_after
+                        else -> UiStrings.apex9_sensor_same
+                    }
+                    Text(stringResource(note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
             HorizontalDivider()
             Text(stringResource(UiStrings.apex8_window_title, evidence.timestamps),
                 style = MaterialTheme.typography.titleSmall, modifier = Modifier.semantics { heading() })

@@ -1,3 +1,4 @@
+import com.android.build.api.variant.HostTestBuilder
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -54,6 +55,11 @@ val generateAppStringOwners = tasks.register<GenerateStringOwnerRegistryTask>("g
 // AGP will not take a Provider through the SourceSet API, so the directory is attached per variant.
 // addGeneratedSourceDirectory also wires the task dependency, which a bare srcDir would not.
 androidComponents {
+    // Test the production flavor directly without requiring an APK or a connected device.
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        if (variant.name == "fullRelease") variant.hostTests.getValue(HostTestBuilder.UNIT_TEST_TYPE).enable = true
+    }
+
     onVariants { variant ->
         variant.sources.kotlin?.addGeneratedSourceDirectory(generateAppStringOwners, GenerateStringOwnerRegistryTask::outputDir)
     }
@@ -180,7 +186,10 @@ dependencies {
     implementation(project(":ui"))
     // The shell carries the navigation graph and, with it, the feature plugins - as `api`, so the DI
     // graph built here still sees every plugin that self-registers into the plugin map.
-    implementation(project(":appshell"))
+    implementation(project(":appshell")) {
+        // Socket.IO uses the system org.json on Android. Keep the desktop runtime intact.
+        exclude(group = "org.json", module = "json")
+    }
     implementation(project(":implementation"))
     implementation(project(":database:impl"))
     implementation(project(":database:persistence"))
@@ -211,6 +220,9 @@ dependencies {
         }
 
     implementation(libs.androidx.core)
+    // The app manifest references the two Glance activities in its removal rules. The
+    // widget module already brings this exact artifact to the runtime classpath.
+    implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.lifecycle.process)
 
     testImplementation(project(":shared:tests"))
@@ -222,7 +234,10 @@ dependencies {
     // Initializes WorkManager for instrumented tests (BaseTestApp), since the production
     // Configuration.Provider/manifest initializer do not apply under the test application.
     androidTestImplementation(libs.androidx.work.testing)
-    androidTestImplementation(libs.org.skyscreamer.jsonassert)
+    androidTestImplementation(libs.org.skyscreamer.jsonassert) {
+        // Instrumentation runs on Android, which already supplies org.json.
+        exclude(group = "com.vaadin.external.google", module = "android-json")
+    }
     androidTestImplementation(libs.kotlinx.coroutines.test)
     // Rhino is needed by the openAPS adapter test fixtures under app/src/androidTest
     // (these files reference org.mozilla.javascript.* classes directly).

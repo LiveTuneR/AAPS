@@ -21,10 +21,14 @@ import app.aaps.plugins.source.NotificationReaderPlugin
 import dev.zacsweers.metro.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 class NotificationCollectorService : NotificationListenerService() {
 
@@ -35,7 +39,7 @@ class NotificationCollectorService : NotificationListenerService() {
     @Inject lateinit var preferences: Preferences
 
     private var parser: NotificationParser? = null
-    private var deduplicator: GlucoseDeduplicator? = null
+    private var parserConfig: PackageConfig? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -43,8 +47,11 @@ class NotificationCollectorService : NotificationListenerService() {
         // NotificationListenerService is its own framework base class, so this cannot use MetroService.
         // Calling the injector directly is what MetroService does anyway.
         (applicationContext as MetroMemberInjector).injectMembers(this)
-        parser = NotificationParser(notificationReaderPlugin.packageConfig)
-        deduplicator = GlucoseDeduplicator(
+        aapsLogger.debug(LTag.BGSOURCE, "NotificationCollectorService created")
+    }
+
+    private val deduplicator by lazy {
+        GlucoseDeduplicator(
             packageConfig = notificationReaderPlugin.packageConfig,
             store = object : GlucoseDeduplicator.StateStore {
                 override fun load(): String? =
@@ -55,7 +62,6 @@ class NotificationCollectorService : NotificationListenerService() {
                 }
             }
         )
-        aapsLogger.debug(LTag.BGSOURCE, "NotificationCollectorService created")
     }
 
     override fun onDestroy() {
@@ -66,8 +72,13 @@ class NotificationCollectorService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         val packageName = sbn.packageName
-        if (!notificationReaderPlugin.packageConfig.isSupportedPackage(packageName)) return
         if (!notificationReaderPlugin.isEnabled()) return
+        val config = notificationReaderPlugin.packageConfig
+        if (!config.isSupportedPackage(packageName)) return
+        if (parserConfig !== config) {
+            parser = NotificationParser(config)
+            parserConfig = config
+        }
 
         aapsLogger.debug(LTag.BGSOURCE, "Notification from: $packageName")
         processNotification(sbn.notification, packageName)
@@ -84,31 +95,30 @@ class NotificationCollectorService : NotificationListenerService() {
             return
         }
 
-        aapsLogger.debug(LTag.BGSOURCE, "Extracted texts: $texts")
-
         val useMgdl = profileFunction.getUnits() == GlucoseUnit.MGDL
         val result = parser?.extractGlucose(texts, packageName, useMgdl) ?: return
 
-        aapsLogger.debug(LTag.BGSOURCE, "Glucose: ${result.glucoseMgdl} mg/dL from $packageName (${result.sourceSensor})")
-
         val now = System.currentTimeMillis()
-        if (deduplicator?.process(packageName, now) != true) {
-            aapsLogger.debug(LTag.BGSOURCE, "Skipping duplicate notification from $packageName")
-            return
-        }
-
-        scope.launch {
+        val config = parserConfig ?: return
+        // Take the insertion lock in arrival order, then do database and preference I/O on IO.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                val value = result.glucoseMgdl.toDouble()
-                val gv = GV(
-                    timestamp = now,
-                    value = value,
-                    raw = null,
-                    noise = null,
-                    trendArrow = trendArrow(now, value),
-                    sourceSensor = result.sourceSensor
-                )
-                persistenceLayer.insertCgmSourceData(Sources.NotificationReader, listOf(gv), emptyList(), null)
+                deduplicator.record(packageName, now, config) {
+                    withContext(Dispatchers.IO) {
+                        val value = result.glucoseMgdl.toDouble()
+                        val gv = GV(
+                            timestamp = now, value = value, raw = null, noise = null,
+                            trendArrow = trendArrow(now, value), sourceSensor = result.sourceSensor
+                        )
+                        currentCoroutineContext().ensureActive()
+                        if (!notificationReaderPlugin.isEnabled() || !notificationReaderPlugin.packageConfig.isSupportedPackage(packageName))
+                            return@withContext false
+                        persistenceLayer.insertCgmSourceData(Sources.NotificationReader, listOf(gv), emptyList(), null)
+                        true
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 aapsLogger.error(LTag.BGSOURCE, "Error inserting glucose data", e)
             }

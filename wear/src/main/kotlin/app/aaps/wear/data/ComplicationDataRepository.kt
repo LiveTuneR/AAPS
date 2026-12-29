@@ -77,9 +77,7 @@ class ComplicationDataRepository(
         try {
             dataStore.updateData { current ->
                 when (singleBg.dataset) {
-                    0 -> current.copy(bgData = singleBg, lastUpdateTimestamp = System.currentTimeMillis())
-                    1 -> current.copy(bgData1 = singleBg, lastUpdateTimestamp = System.currentTimeMillis())
-                    2 -> current.copy(bgData2 = singleBg, lastUpdateTimestamp = System.currentTimeMillis())
+                    in 0..2 -> current.withBg(singleBg, System.currentTimeMillis())
                     else -> {
                         aapsLogger.warn(LTag.WEAR, "Unknown BG dataset ${singleBg.dataset}, ignoring")
                         current
@@ -119,10 +117,7 @@ class ComplicationDataRepository(
     suspend fun updateGraphData(graphData: EventData.GraphData) {
         try {
             dataStore.updateData { current ->
-                current.copy(
-                    graphData = graphData,
-                    lastUpdateTimestamp = System.currentTimeMillis()
-                )
+                current.withGraph(graphData, System.currentTimeMillis())
             }
         } catch (e: Exception) {
             aapsLogger.error(LTag.WEAR, "Failed to update graph data", e)
@@ -135,10 +130,7 @@ class ComplicationDataRepository(
     suspend fun updateTreatmentData(treatmentData: EventData.TreatmentData) {
         try {
             dataStore.updateData { current ->
-                current.copy(
-                    treatmentData = treatmentData,
-                    lastUpdateTimestamp = System.currentTimeMillis()
-                )
+                current.withTreatments(treatmentData, System.currentTimeMillis())
             }
         } catch (e: Exception) {
             aapsLogger.error(LTag.WEAR, "Failed to update treatment data", e)

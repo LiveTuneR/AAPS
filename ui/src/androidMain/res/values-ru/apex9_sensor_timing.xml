@@ -1,0 +1,8 @@
+<resources>
+    <string name="apex9_sensor_timing">Последний расчёт SMB</string>
+    <string name="apex9_sensor_clocks">Замер %1$s · вход расчёта %2$s · расчёт %3$s</string>
+    <string name="apex9_sensor_after">Время последнего замера позже времени расчёта.</string>
+    <string name="apex9_sensor_grid_before">Последний замер новее входной точки. По этим меткам нельзя определить задержку передачи.</string>
+    <string name="apex9_sensor_grid_after">Время точки расчётной сетки позже метки замера.</string>
+    <string name="apex9_sensor_same">Метки замера и входной точки совпадают.</string>
+</resources>

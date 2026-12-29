@@ -141,7 +141,11 @@ class LinearCalibrationPlugin(
 
         for (entry in data) {
             if (entry.timestamp >= sessionStart) {
-                entry.calibrated = fit.slope * entry.value + fit.offset
+                // A lower-bound reading or a sensor status must never be lifted into range by
+                // applying an offset. Leave the raw sample intact for display and quality checks.
+                entry.calibrated = if (entry.value.isFinite() && entry.value > 39.0)
+                    (fit.slope * entry.value + fit.offset).takeIf { it.isFinite() }
+                else null
             }
         }
         aapsLogger.debug(LTag.GLUCOSE) {

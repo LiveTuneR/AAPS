@@ -44,6 +44,7 @@ class BolusAction(
     private val smsCommunicator: SmsCommunicator,
     private val bolusProgressData: BolusProgressData,
     private val sendSMSToAllNumbers: (Sms) -> Unit,
+    private val successStatusSuffix: () -> String,
     private val shortStatusBlocking: () -> String,
     private val updateLastRemoteBolusTime: (Long) -> Unit
 ) : SmsAction(pumpCommand = true) {
@@ -76,12 +77,13 @@ class BolusAction(
                 commandQueue.readStatus(rh.gs(CoreUiStrings.sms))
                 // After STOP the pump gave less than this, and the executor does not report how much. The status
                 // below shows what the pump has, so the reply does not name an amount it cannot vouch for.
+                val stopped = bolusProgressData.isStopPressed
                 var replyText = when {
-                    bolusProgressData.isStopPressed -> rh.gs(CoreUiStrings.stop_pressed)
+                    stopped -> rh.gs(CoreUiStrings.stop_pressed)
                     isMeal                          -> rh.gs(SyncStrings.smscommunicator_meal_bolus_delivered, result.preview.insulin)
                     else                            -> rh.gs(SyncStrings.smscommunicator_bolus_delivered, result.preview.insulin)
                 }
-                replyText += "\n" + shortStatusBlocking()
+                replyText += if (stopped) "\n" + shortStatusBlocking() else successStatusSuffix()
                 if (mealTarget != null) {
                     val units = profileUtil.units
                     val ttDisplay = profileUtil.fromMgdlToUnits(mealTarget.lowMgdl, units)

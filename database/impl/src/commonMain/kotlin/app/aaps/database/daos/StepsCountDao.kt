@@ -20,18 +20,18 @@ internal interface StepsCountDao : TraceableDao<StepsCount> {
     @Query("DELETE FROM $TABLE_STEPS_COUNT WHERE referenceId IS NOT NULL")
     override suspend fun deleteTrackedChanges(): Int
 
-    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE timestamp >= :timestamp ORDER BY timestamp")
+    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE isValid = 1 AND referenceId IS NULL AND timestamp >= :timestamp ORDER BY timestamp")
     suspend fun getFromTime(timestamp: Long): List<StepsCount>
 
-    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp")
+    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE isValid = 1 AND referenceId IS NULL AND timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp")
     suspend fun getFromTimeToTime(startMillis: Long, endMillis: Long): List<StepsCount>
 
     @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE timestamp > :since AND timestamp <= :until LIMIT :limit OFFSET :offset")
     suspend fun getNewEntriesSince(since: Long, until: Long, limit: Int, offset: Int): List<StepsCount>
 
-    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE timestamp >= :timestamp ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE isValid = 1 AND referenceId IS NULL AND timestamp >= :timestamp ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLastStepsCountFromTime(timestamp: Long): StepsCount?
 
-    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp DESC LIMIT 1")
+    @Query("SELECT * FROM $TABLE_STEPS_COUNT WHERE isValid = 1 AND referenceId IS NULL AND timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp DESC LIMIT 1")
     suspend fun getLastStepsCountFromTimeToTime(startMillis: Long, endMillis: Long): StepsCount?
 }

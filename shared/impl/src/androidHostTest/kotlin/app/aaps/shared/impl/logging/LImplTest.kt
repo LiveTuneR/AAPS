@@ -26,6 +26,19 @@ class LImplTest {
         sut = LImpl { preferences }
     }
 
+    @Test fun locationAwareLogOverloadsAndFormattedWarningsHonorDisabledTags() {
+        val settings = org.mockito.kotlin.mock<app.aaps.core.interfaces.logging.L>()
+        val toggle = sut.findByName("APS")
+        toggle.enabled = false
+        org.mockito.kotlin.whenever(settings.findByName(LTag.APS.tag)).thenReturn(toggle)
+        val logger = AAPSLoggerProduction(settings)
+        logger.debug("source", "method", 1, LTag.APS, "debug")
+        logger.info("source", "method", 1, LTag.APS, "info")
+        logger.warn("source", "method", 1, LTag.APS, "warn")
+        logger.warn(LTag.APS, "warn {}", 123)
+        org.mockito.kotlin.verify(settings, org.mockito.kotlin.times(4)).findByName(LTag.APS.tag)
+    }
+
     @Test
     fun findByName() {
         assertThat(sut.findByName("APS").name).isEqualTo(LTag.APS.name)

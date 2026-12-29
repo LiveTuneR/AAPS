@@ -18,6 +18,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.time.TimeMark
 
 /**
  * The phone's settings store, opened once, as the first thing the app does. The counterpart of desktop's
@@ -42,6 +43,18 @@ object AndroidStorage {
     private const val FILE_NAME = "preferences.store"
     private const val MOVED_MARKER = "preferences.store.moved"
 
+    // Older versions used two private files outside the settings store. Do not copy the files
+    // into the settings export, rewrite the originals, or read Health Connect data at startup.
+    internal fun legacyActivityReceipts(context: Context): String? =
+        legacyRecord(context, "activity_context_shadow", "events_v1", 512000)
+
+    internal fun legacyApexAttempt(context: Context): String? =
+        legacyRecord(context, "apex-therapy-diagnostics", "last-attempt", 65536)
+
+    private fun legacyRecord(context: Context, file: String, key: String, limit: Int): String? = try {
+        context.getSharedPreferences(file, Context.MODE_PRIVATE).getString(key, null)?.takeIf { it.length in 1..limit }
+    } catch (_: RuntimeException) { null } // A malformed diagnostic cache cannot prevent startup.
+
     /**
      * The store the app uses, and why it is the empty one in memory when it is.
      *
@@ -65,6 +78,9 @@ object AndroidStorage {
 
     /** Told about a save that failed after the start. Set by `MainApp` once its logger exists. */
     @Volatile var onSaveFailure: (Throwable) -> Unit = {}
+
+    /** When the saves began to fail, or null while they work. See [EncryptedKeyValueStore.saveFailingSince]. */
+    val saveFailingSince: TimeMark? get() = (opened?.store as? EncryptedKeyValueStore)?.saveFailingSince
 
     /** Why the settings could not be opened, or null when they were (or have not been opened yet). */
     val failure: Exception? get() = opened?.failure

@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +49,9 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import app.aaps.core.data.format.NumberFormat
 import app.aaps.core.graph.BasalProfileGraphCompose
 import app.aaps.core.graph.IcProfileGraphCompose
@@ -60,6 +64,8 @@ import app.aaps.core.ui.CoreUiStrings
 import app.aaps.core.ui.compose.AapsTopAppBar
 import app.aaps.core.ui.compose.clearFocusOnTap
 import app.aaps.core.ui.compose.stringResource
+import app.aaps.ui.UiStrings
+import kotlinx.coroutines.flow.first
 import app.aaps.ui.compose.profileManagement.viewmodels.ProfileEditorViewModel
 import app.aaps.ui.compose.profileManagement.viewmodels.ProfileUiState
 import app.aaps.ui.compose.profileManagement.viewmodels.SingleProfileState
@@ -74,15 +80,24 @@ fun ProfileEditorScreen(
 
     // Unsaved changes dialog
     var showUnsavedChangesDialog by remember { mutableStateOf(false) }
+    var closeAfterSave by rememberSaveable { mutableStateOf(false) }
+
+    // Keep the editor on screen on a failed write or if the user made another edit in the meantime.
+    LaunchedEffect(closeAfterSave) {
+        if (!closeAfterSave) return@LaunchedEffect
+        val saved = viewModel.uiState.first { !it.isSaving }
+        closeAfterSave = false
+        if (!saved.isEdited && saved.isValid && !saved.saveFailed) onBackClick()
+    }
 
     if (showUnsavedChangesDialog) {
         UnsavedChangesDialog(
-            saveEnabled = state.isValid,
+            saveEnabled = state.isValid && !state.isSaving,
             onSave = {
                 focusManager.clearFocus()
                 viewModel.saveProfile()
                 showUnsavedChangesDialog = false
-                onBackClick()
+                closeAfterSave = true
             },
             onDiscard = {
                 focusManager.clearFocus()
@@ -95,7 +110,8 @@ fun ProfileEditorScreen(
     }
 
     // Handle back navigation with unsaved changes check
-    val handleBack: () -> Unit = {
+    val handleBack: () -> Unit = back@{
+        if (viewModel.uiState.value.isSaving) return@back
         if (state.isEdited) {
             showUnsavedChangesDialog = true
         } else {
@@ -103,6 +119,11 @@ fun ProfileEditorScreen(
         }
     }
 
+    NavigationBackHandler(
+        state = rememberNavigationEventState(NavigationEventInfo.None),
+        isBackEnabled = state.isEdited || state.isSaving,
+        onBackCompleted = handleBack
+    )
     Scaffold(
         topBar = {
             AapsTopAppBar(
@@ -121,7 +142,7 @@ fun ProfileEditorScreen(
                         IconButton(onClick = {
                             focusManager.clearFocus()
                             viewModel.resetProfile()
-                        }) {
+                        }, enabled = !state.isSaving) {
                             Icon(
                                 Icons.Default.Refresh,
                                 contentDescription = stringResource(CoreUiStrings.reset)
@@ -133,7 +154,7 @@ fun ProfileEditorScreen(
                                 focusManager.clearFocus()
                                 viewModel.saveProfile()
                             },
-                            enabled = state.isValid
+                            enabled = state.isValid && !state.isSaving
                         ) {
                             Icon(
                                 Icons.Default.Save,
@@ -156,6 +177,10 @@ fun ProfileEditorScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
+            if (state.isSaving) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.saveFailed) Text(
+                stringResource(UiStrings.apex9_profile_save_error), color = MaterialTheme.colorScheme.error
+            )
             // Profile name header with edit capability
             ProfileNameHeader(
                 profileName = state.currentProfile?.name ?: "",

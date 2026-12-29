@@ -1,5 +1,7 @@
 package app.aaps.workflow
 
+import app.aaps.core.interfaces.concurrent.AapsLock
+import app.aaps.core.interfaces.concurrent.withLock
 import app.aaps.core.interfaces.iob.IobCobCalculator
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
@@ -49,6 +51,7 @@ class CalculationWorkflowImpl(
     // dropped. A coroutine Mutex rather than a lock: `synchronized` is JVM only, and it is held for
     // microseconds.
     private val startMutex = Mutex()
+    private val progress = CalculationProgress()
 
     init {
         // Verify definition
@@ -62,6 +65,19 @@ class CalculationWorkflowImpl(
     override suspend fun waitForCalculationFinish(job: String, reason: String) = executor.waitForPrepare(job, reason)
 
     override suspend fun awaitCalculationIdle(job: String, timeout: Duration): Boolean = executor.awaitIdle(job, timeout)
+
+    override suspend fun withIdleForDatabaseReset(timeout: Duration, reset: suspend () -> Unit): Boolean {
+        // A second request must not queue another destructive operation. Keep the same mutex used
+        // by all starts until the caches have been cleared. The timeout covers waiting only.
+        if (!startMutex.tryLock()) return false
+        try {
+            if (!executor.awaitAllIdle(timeout)) return false
+            reset()
+            return true
+        } finally {
+            startMutex.unlock()
+        }
+    }
 
     override fun keepAwake(timeout: Duration): CalculationWakeLock.Held? = executor.keepAwake(timeout)
 
@@ -79,33 +95,38 @@ class CalculationWorkflowImpl(
         aapsLogger.debug(LTag.WORKER, "Starting calculation worker: $reason to ${dateUtil.dateAndTimeAndSecondsString(end)}")
 
         val isMain = job == MAIN_CALCULATION
-        val prepare = PrepareGraphData(
-            iobCobCalculator = iobCobCalculator,
-            overviewData = overviewData,
-            cache = cache,
-            signals = signals,
-            reason = reason,
-            end = end,
-            bgDataReload = bgDataReload,
-            limitDataToOldestAvailable = isMain,
-            triggeredByNewBG = triggeredByNewBG,
-            // HISTORY ends here, so emit DRAW_FINAL inline. MAIN delegates to the post phase.
-            emitFinalProgress = !isMain,
-            liveWindow = isMain
-        )
         startMutex.withLock {
+            val run = progress.begin(job, signals)
+            val prepare = PrepareGraphData(
+                iobCobCalculator = iobCobCalculator,
+                overviewData = overviewData,
+                cache = cache,
+                signals = run,
+                reason = reason,
+                end = end,
+                bgDataReload = bgDataReload,
+                limitDataToOldestAvailable = isMain,
+                triggeredByNewBG = triggeredByNewBG,
+                emitFinalProgress = !isMain,
+                liveWindow = isMain
+            )
             val generation = if (isMain) {
                 val post = PostCalculationData(
                     overviewData = overviewData,
                     cache = cache,
-                    signals = signals,
+                    signals = run,
                     runLoopAndWidgetPhase = true
                 )
                 workflowChainData.startMain(prepare, post)
             } else {
                 workflowChainData.startHistory(prepare)
             }
-            executor.start(job, generation, runPost = isMain)
+            try {
+                executor.start(job, generation, runPost = isMain, onFinished = run::finish)
+            } catch (failure: Throwable) {
+                run.finish()
+                throw failure
+            }
         }
     }
 
@@ -122,6 +143,32 @@ class CalculationWorkflowImpl(
                 )
             )
             executor.startPostOnly(UPDATE_PREDICTIONS, generation)
+        }
+    }
+}
+
+/** Progress belongs to one run. A superseded worker can still unwind after its successor starts. */
+internal class CalculationProgress {
+    private val lock = AapsLock()
+    private val current = mutableMapOf<String, Run>()
+
+    fun begin(job: String, target: CalculationSignalsEmitter): Run = lock.withLock {
+        val run = Run(job, target)
+        val old = current.put(job, run)
+        if (old != null && old.target !== target) old.target.emitProgress(CalculationWorkflow.ProgressData.DRAW_FINAL, 100)
+        run
+    }
+
+    inner class Run(private val job: String, val target: CalculationSignalsEmitter) : CalculationSignalsEmitter by target {
+        override fun emitProgress(pass: CalculationWorkflow.ProgressData, pct: Int) = lock.withLock {
+            if (current[job] === this) target.emitProgress(pass, pct)
+        }
+
+        fun finish() = lock.withLock {
+            if (current[job] === this) {
+                current.remove(job)
+                target.emitProgress(CalculationWorkflow.ProgressData.DRAW_FINAL, 100)
+            }
         }
     }
 }

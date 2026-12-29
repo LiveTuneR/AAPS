@@ -15,6 +15,7 @@ import app.aaps.core.data.configuration.Constants
 import app.aaps.core.data.time.T
 import app.aaps.ui.R
 import app.aaps.ui.compose.main.TempTargetChipState
+import app.aaps.ui.compose.overview.chips.CobUiState
 import app.aaps.ui.compose.testing.AapsScreenFixture
 import app.aaps.ui.compose.testing.OverviewViewModelFixture
 import app.aaps.ui.compose.testing.setAapsContent
@@ -69,6 +70,22 @@ class ApexHeaderTest {
         return vm
     }
 
+    @Test
+    fun dashboardReportsRequiredLaterAndSlowCarbsSeparatelyAndClearsAllThree() {
+        val state = androidx.compose.runtime.mutableStateOf(
+            CobUiState(text = "10 g", futureCarbs = 12, carbsReq = 7, slowAbsorption = true)
+        )
+        compose.setAapsContent(AapsScreenFixture()) {
+            Column { ApexCarbNotices(state.value) }
+        }
+        val tags = listOf("apex-carbs-required", "apex-carbs-later", "apex-carbs-slow")
+        tags.forEach { compose.onNodeWithTag(it).assertIsDisplayed() }
+        compose.onNodeWithTag(tags[0]).assertTextContains("7", substring = true)
+        compose.onNodeWithTag(tags[1]).assertTextContains("12", substring = true)
+        compose.runOnIdle { state.value = CobUiState() }
+        tags.forEach { compose.onNodeWithTag(it).assertDoesNotExist() }
+    }
+
     private fun node(key: String) = compose.onNodeWithTag("apex-header-" + key)
 
     @Test
@@ -104,6 +121,15 @@ class ApexHeaderTest {
         node("detail").assertIsDisplayed()
         val context: android.content.Context = RuntimeEnvironment.getApplication()
         compose.onNodeWithText(context.getString(R.string.apex8_header_smb_note)).assertIsDisplayed()
+    }
+
+    @Test
+    fun carbDetailsUseTheRowOfTheDecisionEvenWhenAnotherSensorPointArrives() {
+        val now = OverviewViewModelFixture.NOW
+        render(ApexOverviewInfo(decisionAt = now, mealTiming = app.aaps.core.interfaces.aps.MealInputTiming(now - 10_000, now - 255_000)))
+        node("cob").performClick()
+        val context: android.content.Context = RuntimeEnvironment.getApplication()
+        compose.onNodeWithText(context.getString(R.string.apex9_input_age_difference, 245L)).performScrollTo().assertIsDisplayed()
     }
 
     @Test

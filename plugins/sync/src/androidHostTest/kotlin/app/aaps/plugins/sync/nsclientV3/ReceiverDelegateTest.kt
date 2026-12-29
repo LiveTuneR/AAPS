@@ -92,6 +92,15 @@ class ReceiverDelegateTest : TestBase() {
     }
 
     @Test
+    fun `a trailing allow-list separator cannot match a missing or redacted Android SSID`() {
+        whenever(preferences.get(BooleanKey.NsClientUseWifi)).thenReturn(true)
+        whenever(preferences.get(StringKey.NsClientWifiSsids)).thenReturn("home;<unknown ssid>;")
+        for (name in listOf("", "<unknown ssid>", " ")) {
+            assertThat(sut.calculateStatus(ReceiverStatusStore.NetworkStatus(wifiConnected = true, ssid = name))).isFalse()
+        }
+    }
+
+    @Test
     fun testCalculateStatusNetworkState() {
         whenever(preferences.get(BooleanKey.NsClientUseCellular)).thenReturn(true)
         whenever(preferences.get(BooleanKey.NsClientUseRoaming)).thenReturn(true)

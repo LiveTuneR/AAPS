@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_profile_save_error">Profile could not be saved. Review your edits and try again.</string>
+    <string name="apex9_import_missing_pump">This import skips %1$d pump settings missing on this device. Check the selected pump and its connection after import.</string>
+    <string name="apex9_import_marks_unchanged">The graph limits in the file are invalid or overlap. Your current limits will be kept.</string>
+    <string name="apex9_target_expired">The temporary target ended. Review the values before starting a new one.</string>
+    <string name="apex9_insulin_save_first">Save or discard your changes before activating this insulin.</string>
+</resources>

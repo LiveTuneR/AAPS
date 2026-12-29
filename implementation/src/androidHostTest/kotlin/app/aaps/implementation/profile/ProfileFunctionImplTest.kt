@@ -32,6 +32,8 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -373,6 +375,63 @@ class ProfileFunctionImplTest : TestBaseWithProfile() {
     // ---------------------------------------------------------------------------------------------
 
     @Test
+    fun anAlgorithmSwitchRewrapsACachedProfileAndDoesNotMutateThePreviousReader() = runTest {
+        whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(effectiveProfileSwitch)
+        whenever(config.appInitialized).thenReturn(true)
+        val first = mock<app.aaps.core.interfaces.aps.APS>()
+        val second = mock<app.aaps.core.interfaces.aps.APS>()
+        whenever(activePlugin.activeAPS).thenReturn(first)
+        val sut = createSut()
+        val at = 1_700_000_000_000L
+        val original = sut.getProfile(at) as ProfileSealed.EPS
+        whenever(activePlugin.activeAPS).thenReturn(second)
+        val after = sut.getProfile(at + 1L) as ProfileSealed.EPS
+        assertThat(original.aps).isSameInstanceAs(first)
+        assertThat(after.aps).isSameInstanceAs(second)
+        assertThat(after.value).isSameInstanceAs(original.value)
+        assertThat(sut.getProfile(at + 2L)).isSameInstanceAs(after)
+    }
+
+    @Test
+    fun startingAnImportDuringAReadDoesNotCacheAProfileWithoutAnAlgorithm() = runTest {
+        whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
+        whenever(config.appInitialized).thenReturn(true)
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(effectiveProfileSwitch)
+        val sut = createSut()
+        val at = 1_700_000_000_000L
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(at)).thenAnswer {
+            whenever(config.appInitialized).thenReturn(false)
+            effectiveProfileSwitch
+        }
+        assertThat(sut.getProfile(at)).isNull()
+        assertThat(sut.cache).isEmpty()
+    }
+
+    @Test
+    fun invalidationDuringADatabaseReadCannotReturnOrCacheTheObsoleteRevision() = runTest {
+        whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
+        whenever(config.appInitialized).thenReturn(true)
+        val at = 1_700_000_000_000L
+        val revised = effectiveProfileSwitch.copy(version = effectiveProfileSwitch.version + 1)
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(revised)
+        val sut = createSut()
+        var calls = 0
+        persistenceLayer.stub {
+            onBlocking { getEffectiveProfileSwitchActiveAt(at) } doSuspendableAnswer {
+                if (++calls == 1) {
+                    sut.invalidateCache()
+                    effectiveProfileSwitch
+                } else revised
+            }
+        }
+        val after = sut.getProfile(at) as ProfileSealed.EPS
+        assertThat(after.value.version).isEqualTo(revised.version)
+        assertThat(sut.getProfile(at)).isSameInstanceAs(after)
+        assertThat(calls).isEqualTo(2)
+    }
+
+    @Test
     fun noProfileIsHandedOutOrCachedBeforeAppInit() = runTest {
         whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
         whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(effectiveProfileSwitch)
@@ -423,6 +482,34 @@ class ProfileFunctionImplTest : TestBaseWithProfile() {
         persistenceLayer, dateUtil, config, hardLimits, notificationManager,
         CoroutineScope(UnconfinedTestDispatcher(testScheduler))
     )
+
+    @Test
+    fun profileCountdownOmitsExpiredOrPermanentSwitchesEvenIfTheLookupWasDelayed() = runTest {
+        val now = 1_767_000_000_000L
+        whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(effectiveProfileSwitch.copy(originalCustomizedName = "Temp"))
+        val sut = createSutWithText()
+        whenever(dateUtil.now()).thenReturn(now)
+        val expired = profileSwitch.copy(timestamp = now - T.mins(10).msecs(), duration = T.mins(10).msecs())
+        whenever(persistenceLayer.getProfileSwitchActiveAt(now)).thenReturn(
+            expired, expired.copy(timestamp = now - T.mins(12).msecs()), expired.copy(duration = 0), null
+        )
+        repeat(4) { assertThat(sut.getProfileNameWithRemainingTime()).isEqualTo("Temp") }
+    }
+
+    @Test
+    fun profileCountdownChecksAndFormatsTheSameRemainingDuration() = runTest {
+        val now = 1_767_000_000_000L
+        val remaining = T.mins(2).msecs()
+        whenever(persistenceLayer.observeChanges(EPS::class)).thenReturn(emptyFlow())
+        whenever(persistenceLayer.getEffectiveProfileSwitchActiveAt(anyLong())).thenReturn(effectiveProfileSwitch.copy(originalCustomizedName = "Temp"))
+        whenever(persistenceLayer.getProfileSwitchActiveAt(now)).thenReturn(profileSwitch.copy(timestamp = now, duration = remaining))
+        val sut = createSutWithText()
+        val text = baseText.gs(InterfacesStrings.value_with_detail, "Temp", dateUtil.timeFrameString(remaining, baseText, false))
+        // The wall clock jumps between checking a deadline and formatting it.
+        whenever(dateUtil.now()).thenReturn(now, now, now + T.mins(4).msecs())
+        assertThat(sut.getProfileNameWithRemainingTime()).isEqualTo(text)
+    }
 
     @Test
     fun aSwitchThePumpAndTheHardLimitsAcceptIsNotRefused() = runTest {

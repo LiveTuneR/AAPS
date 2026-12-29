@@ -270,17 +270,59 @@ internal class FillDialogViewModelTest {
         val seen = runFailingPrime(changeInsulin = true)
 
         // One combined message, not two dialogs stacked on the user.
-        assertThat(seen).contains("pump error\n\nThe insulin was also not switched. If the new insulin is already in the pump, do not connect the pump, and run the insulin change again.")
+        assertThat(seen.single()).startsWith("pump error\n\nThe insulin was also not switched. If the new insulin is already in the pump, do not connect the pump, and run the insulin change again.")
+        assertThat(seen.single()).contains("supply changes were not recorded")
+        verify(batchExecutor, never()).prepare(any(), any(), any())
         assertThat(seen).doesNotContain("pump error")
     }
 
     @Test
-    fun `a failed prime with no insulin change reports only the delivery error`() = runTest {
+    fun `a failed prime reports the skipped cartridge record but no skipped insulin switch`() = runTest {
         val seen = runFailingPrime(changeInsulin = false)
 
         // Nothing was promised, so the message must not claim an insulin switch was skipped.
-        assertThat(seen).contains("pump error")
+        assertThat(seen.single()).startsWith("pump error\n\nThe selected supply changes were not recorded.")
+        assertThat(seen.single()).doesNotContain("not switched")
+        verify(batchExecutor, never()).prepare(any(), any(), any())
         assertThat(seen).doesNotContain("PRIME_FAILED_AND_NOT_SWITCHED")
+    }
+
+    @Test
+    fun `only the first successful result for a confirmed fill can record supplies`() = runTest {
+        lateinit var finish: () -> Unit
+        whenever(masterActionExecutor.deliverFillBolus(any(), anyOrNull(), any(), any(), any())).thenAnswer {
+            finish = it.getArgument(4)
+        }
+        whenever(batchExecutor.prepare(any(), any(), any())).thenReturn(ActionProgress.Applied)
+        sut.updateSiteChange(true)
+        sut.updateCartridgeChange(true)
+        sut.updateInsulin(0.3)
+        sut.buildConfirmationSummary()
+        sut.confirmAndSave()
+        sut.confirmAndSave()
+        verify(masterActionExecutor, times(1)).deliverFillBolus(any(), anyOrNull(), any(), any(), any())
+        verify(batchExecutor, never()).prepare(any(), any(), any())
+        finish()
+        finish()
+        val saved = argumentCaptor<List<BatchAction>>()
+        verify(batchExecutor, times(1)).prepare(saved.capture(), any(), any())
+        val events = saved.firstValue.filterIsInstance<BatchAction.TherapyEvent>()
+        assertThat(events.map { it.teType }).containsExactly(TE.Type.CANNULA_CHANGE, TE.Type.INSULIN_CHANGE)
+        assertThat(events[1].timestamp - events[0].timestamp).isEqualTo(1000L)
+    }
+
+    @Test
+    fun `cancellation cannot be undone by a late success`() = runTest {
+        whenever(masterActionExecutor.deliverFillBolus(any(), anyOrNull(), any(), any(), any())).thenAnswer {
+            it.getArgument<(MasterActionExecutor.Failure) -> Unit>(3).invoke(MasterActionExecutor.Failure("cancel", true))
+            it.getArgument<() -> Unit>(4).invoke()
+        }
+        sut.updateInsulin(0.3)
+        sut.updateSiteChange(true)
+        sut.buildConfirmationSummary()
+        sut.confirmAndSave()
+        verify(batchExecutor, never()).prepare(any(), any(), any())
+        assertThat(reportedMessages().single()).contains("supply changes were not recorded")
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -2,6 +2,7 @@ package app.aaps.ui.compose.stats
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.AtomicFile
 import app.aaps.core.data.model.GV
 import app.aaps.core.data.model.SourceSensor
 import app.aaps.core.data.model.TrendArrow
@@ -42,6 +43,26 @@ class HistoryArchiveStorageTest {
         HistoryArchive.forReview(context(), rows, first, last)
 
     private fun recoveries(rows: List<GV> = anchors) = review(rows).filter(HistoryArchive::isRecovered)
+
+    @Test
+    fun interruptedUpdateKeepsThePreviousArchiveAndRemovesTheTemporaryFile() {
+        val plan = HistoryArchive.plan(anchors, points)
+        HistoryArchive.save(context(), plan)
+        val file = folder.root.listFiles()!!.single()
+        val original = file.readBytes()
+        val attempt = runCatching {
+            AtomicFile(file).replaceReview { output ->
+                output.write(byteArrayOf(1,2,3))
+                error("interrupted write")
+            }
+        }
+        assertThat(attempt.exceptionOrNull()).hasMessageThat().isEqualTo("interrupted write")
+        assertThat(folder.root.listFiles()!!.single().readBytes()).isEqualTo(original)
+        assertThat(recoveries()).hasSize(405)
+        val revision = HistoryArchive.revision.value
+        assertThat(HistoryArchive.save(context(), plan)).isEqualTo(0)
+        assertThat(HistoryArchive.revision.value).isEqualTo(revision)
+    }
 
     @Test
     fun persistsAndReviews405MinutesExactlyOnceThenClearsOnlyTheArchive() {

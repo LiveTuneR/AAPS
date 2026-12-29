@@ -23,7 +23,16 @@ class AutotuneCore(
     private val autotuneFS: AutotuneFS
 ) {
 
-    fun tuneAllTheThings(preppedGlucose: PreppedGlucose, previousAutotune: ATProfile, pumpProfile: ATProfile): ATProfile {
+    /** A null result ends this run without exporting or applying an invalid profile. */
+    fun tuneAllTheThings(preppedGlucose: PreppedGlucose, previousAutotune: ATProfile, pumpProfile: ATProfile): ATProfile? {
+        if (!previousAutotune.isf.isFinite() || previousAutotune.isf <= 0 ||
+            !previousAutotune.ic.isFinite() || previousAutotune.ic <= 0 ||
+            !pumpProfile.isf.isFinite() || pumpProfile.isf <= 0 ||
+            !pumpProfile.ic.isFinite() || pumpProfile.ic <= 0
+        ) {
+            log("Cannot tune with invalid sensitivity or carbohydrate ratio")
+            return null
+        }
         //var pumpBasalProfile = pumpProfile.basalprofile;
         val pumpBasalProfile = pumpProfile.basal
         //console.error(pumpBasalProfile);
@@ -49,6 +58,10 @@ class AutotuneCore(
         // Autosens constraints
         val autotuneMax = preferences.get(DoubleKey.AutosensMax)
         val autotuneMin = preferences.get(DoubleKey.AutosensMin)
+        if (!autotuneMin.isFinite() || autotuneMin <= 0 || !autotuneMax.isFinite() || autotuneMax <= 0) {
+            log("Cannot tune with invalid sensitivity bounds")
+            return null
+        }
         val min5minCarbImpact = preferences.get(DoubleKey.ApsSmbMin5MinCarbsImpact)
 
         // tune DIA
@@ -219,6 +232,12 @@ class AutotuneCore(
                         offsetHour += 24
                     }
                     threeHourBasal += newHourlyBasalProfile[offsetHour]
+                }
+                // Earlier hours can leave an empty window even with a valid input profile.
+                // An undefined proportional change cannot be rounded or used as a result.
+                if (threeHourBasal == 0.0 || !threeHourBasal.isFinite()) {
+                    log("No usable three-hour basal total at hour $hour")
+                    return null
                 }
                 val adjustmentRatio = 1.0 + basalNeeded / threeHourBasal
                 //log.debug(adjustmentRatio);

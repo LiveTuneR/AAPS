@@ -5,6 +5,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.SystemClock
+import app.aaps.wear.sensorWallTime
 import android.os.Build
 import android.util.Log
 import androidx.annotation.VisibleForTesting
@@ -12,9 +14,9 @@ import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.rx.AapsSchedulers
 import app.aaps.core.interfaces.rx.weardata.EventData
+import app.aaps.core.interfaces.rx.weardata.StepWindows
 import app.aaps.wear.comm.IntentWearToMobile
 import io.reactivex.rxjava3.disposables.Disposable
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToLong
 
@@ -26,84 +28,101 @@ class StepCountListener(
 
     private val samplingIntervalMillis = 40_000L
 
-    // Written from the sensor thread, read from the io scheduler thread in send().
-    // A plain map throws ConcurrentModificationException when a sensor event arrives
-    // while getStepsInLastXMin() iterates over the entries.
-    private val stepsMap: MutableMap<Long, Int> = ConcurrentHashMap()
+    // A single short critical section for the counters and their measurement time.
+    private val stepsMap = mutableMapOf<Long, Int>()
+    private val device = (Build.MANUFACTURER ?: "unknown") + " " + (Build.MODEL ?: "unknown")
     private val fiveMinutesInMs = 300000
     private val numOf5MinBlocksToKeep = 40
     private var previousStepCount = -1
-    private var schedule: Disposable? = null
+    private var lastStepAt = 0L
+    @Volatile private var schedule: Disposable? = null
     private var movementDetected = false
+    private val manager = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager?
+    private var movementSensor: Sensor? = null
 
     init {
         aapsLogger.info(LTag.WEAR, "Create ${javaClass.simpleName}")
-        val sensorManager = ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager?
-        if (sensorManager == null) {
-            aapsLogger.warn(LTag.WEAR, "Cannot get sensor manager to get steps rate readings")
+        val counter = register(Sensor.TYPE_STEP_COUNTER)
+        if (counter == null) {
+            aapsLogger.warn(LTag.WEAR, "No step counter registered")
         } else {
-            sensorManager.getDefaultSensor(Sensor.TYPE_STEP_COUNTER)?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-            sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-            sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
-                sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
+            // Only the first movement arms the counter. Avoid continuous accelerometer callbacks.
+            movementSensor = register(Sensor.TYPE_STEP_DETECTOR) ?: register(Sensor.TYPE_ACCELEROMETER)
+            if (movementSensor == null) movementDetected = true // counter-only watch: baseline first
+            schedule = aapsSchedulers.io.schedulePeriodicallyDirect(
+                ::send, samplingIntervalMillis, samplingIntervalMillis, TimeUnit.MILLISECONDS
+            )
         }
-        schedule = aapsSchedulers.io.schedulePeriodicallyDirect(
-            ::send, samplingIntervalMillis, samplingIntervalMillis, TimeUnit.MILLISECONDS
-        )
     }
 
-    var sendStepsRate: (List<EventData.ActionStepsRate>) -> Unit = { stepsList ->
-        aapsLogger.info(LTag.WEAR, "sendStepsRate called")
-        stepsList.forEach { steps ->
+    private fun register(type: Int): Sensor? {
+        val sensors = manager ?: return null
+        return try {
+            sensors.getDefaultSensor(type)?.takeIf {
+                sensors.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
+            }
+        } catch (_: SecurityException) { null }
+    }
+
+    private fun armCounter() {
+        if (movementDetected) return
+        movementDetected = true
+        movementSensor?.let { manager?.unregisterListener(this, it) }
+        movementSensor = null
+    }
+
+    internal var onSample: (EventData.ActionStepsRate) -> Unit = { sample ->
+        StepWindows.expand(sample).forEach { steps ->
             ctx.startForegroundService(IntentWearToMobile(ctx, steps))
         }
     }
 
     override fun isDisposed() = schedule == null
 
-    override fun dispose() {
+    @Synchronized override fun dispose() {
+        val active = schedule ?: return
+        schedule = null
         aapsLogger.info(LTag.WEAR, "Dispose ${javaClass.simpleName}")
-        schedule?.dispose()
-        (ctx.getSystemService(Context.SENSOR_SERVICE) as SensorManager?)?.unregisterListener(this)
+        active.dispose()
+        manager?.unregisterListener(this)
     }
 
     override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
         Log.i(LTag.WEAR.name, "onAccuracyChanged: Sensor: $sensor; accuracy: $accuracy")
     }
 
-    private fun currentTimeIn5Min(): Long {
-        return (System.currentTimeMillis() / fiveMinutesInMs.toDouble()).roundToLong()
+    private fun currentTimeIn5Min(time: Long = System.currentTimeMillis()): Long {
+        return (time / fiveMinutesInMs.toDouble()).roundToLong()
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         when (event.sensor?.type) {
             Sensor.TYPE_STEP_DETECTOR -> {
-                if (event.values[0] > 0) {
-                    movementDetected = true
-                }
+                if (event.values.firstOrNull()?.let { it > 0 } == true) armCounter()
             }
 
             Sensor.TYPE_ACCELEROMETER -> {
                 val limit = 1.0f
                 if (event.values.any { kotlin.math.abs(it) > limit }) {
-                    movementDetected = true
+                    armCounter()
                 }
             }
 
-            Sensor.TYPE_STEP_COUNTER  -> {
-                if (movementDetected && event.values.isNotEmpty()) {
+            Sensor.TYPE_STEP_COUNTER  -> synchronized(stepsMap) {
+                if (movementDetected && event.values.isNotEmpty() && event.values[0].isFinite() && event.values[0] >= 0) {
                     val now = currentTimeIn5Min()
                     val stepCount = event.values[0].toInt()
                     if (previousStepCount >= 0) {
                         var recentStepCount = stepCount - previousStepCount
-                        if (stepsMap.containsKey(now)) {
-                            recentStepCount += stepsMap.getValue(now)
+                        if (recentStepCount > 0) {
+                            lastStepAt = sensorWallTime(event.timestamp, SystemClock.elapsedRealtimeNanos(), System.currentTimeMillis())
+                        } else if (recentStepCount < 0) {
+                            // Counter reset: establish a new baseline, never subtract already counted steps.
+                            previousStepCount = stepCount
+                            lastStepAt = 0L
+                            return
                         }
+                        recentStepCount += stepsMap[now] ?: 0
                         stepsMap[now] = recentStepCount
                     }
                     previousStepCount = stepCount
@@ -118,85 +137,39 @@ class StepCountListener(
     }
 
     private fun send() {
-        send(System.currentTimeMillis())
-    }
-
-    // 5, 10 and 15 minutes count the last 1, 2 and 3 finished 5 minute blocks. Before, 10 and 15 read only
-    // the one block 10 or 15 minutes ago, so "10 minutes" was smaller than "5 minutes" while walking.
-    private fun getStepsInLast5Min(): Int = getStepsInFinishedBlocks(1)
-
-    private fun getStepsInLast10Min(): Int = getStepsInFinishedBlocks(2)
-
-    private fun getStepsInLast15Min(): Int = getStepsInFinishedBlocks(3)
-
-    private fun getStepsInFinishedBlocks(count: Int): Int {
-        val lastFinished = currentTimeIn5Min() - 1
-        return (lastFinished - count + 1..lastFinished).sumOf { stepsMap[it] ?: 0 }
-    }
-
-    private fun getStepsInLast30Min(): Int {
-        return getStepsInLastXMin(6)
-    }
-
-    private fun getStepsInLast60Min(): Int {
-        return getStepsInLastXMin(12)
-    }
-
-    private fun getStepsInLast180Min(): Int {
-        return getStepsInLastXMin(36)
+        if (isDisposed) return
+        val now = System.currentTimeMillis()
+        send(now, currentTimeIn5Min(now))
     }
 
     @VisibleForTesting
-    fun send(timestampMillis: Long) {
-        val stepsInLast5Minutes = getStepsInLast5Min()
-        val stepsInLast10Minutes = getStepsInLast10Min()
-        val stepsInLast15Minutes = getStepsInLast15Min()
-        val stepsInLast30Minutes = getStepsInLast30Min()
-        val stepsInLast60Minutes = getStepsInLast60Min()
-        val stepsInLast180Minutes = getStepsInLast180Min()
-
-        aapsLogger.debug(LTag.WEAR, "Steps in last 5 minutes: $stepsInLast5Minutes")
-        aapsLogger.debug(LTag.WEAR, "Steps in last 10 minutes: $stepsInLast10Minutes")
-        aapsLogger.debug(LTag.WEAR, "Steps in last 15 minutes: $stepsInLast15Minutes")
-        aapsLogger.debug(LTag.WEAR, "Steps in last 30 minutes: $stepsInLast30Minutes")
-        aapsLogger.debug(LTag.WEAR, "Steps in last 60 minutes: $stepsInLast60Minutes")
-        aapsLogger.debug(LTag.WEAR, "Steps in last 180 minutes: $stepsInLast180Minutes")
-
-        val device = (Build.MANUFACTURER ?: "unknown") + " " + (Build.MODEL ?: "unknown")
-
-        // Every row carries all six windows. There is still one row per window, because a phone with an
-        // older AAPS looks up the row whose duration matches the window of its automation rule. Once
-        // those phones are gone, one row is enough.
-        val stepsList = WINDOWS_MINUTES.map { minutes ->
+    fun send(timestampMillis: Long, bucket: Long = currentTimeIn5Min()) {
+        val sample = synchronized(stepsMap) {
+            var five = 0
+            var ten = 0
+            var fifteen = 0
+            var thirty = 0
+            var hour = 0
+            var threeHours = 0
+            for ((time, count) in stepsMap) {
+                val age = bucket - time
+                // Short windows end at the last completed block. Longer windows include this block.
+                if (age !in 0L..35L) continue
+                if (age == 1L) five += count
+                if (age in 1L..2L) ten += count
+                if (age in 1L..3L) fifteen += count
+                if (age < 6L) thirty += count
+                if (age < 12L) hour += count
+                threeHours += count
+            }
             EventData.ActionStepsRate(
-                duration = minutes * 60 * 1000L,
-                timestamp = timestampMillis,
-                steps5min = stepsInLast5Minutes,
-                steps10min = stepsInLast10Minutes,
-                steps15min = stepsInLast15Minutes,
-                steps30min = stepsInLast30Minutes,
-                steps60min = stepsInLast60Minutes,
-                steps180min = stepsInLast180Minutes,
-                device = device
+                duration = 300_000L, timestamp = timestampMillis, device = device,
+                steps5min = five, steps10min = ten, steps15min = fifteen,
+                steps30min = thirty, steps60min = hour, steps180min = threeHours,
+                lastStepAt = lastStepAt, allStepWindows = true
             )
         }
-        sendStepsRate(stepsList)
-    }
-
-    private fun getStepsInLastXMin(numberOf5MinIncrements: Int): Int {
-        var stepCount = 0
-        val thirtyMinAgo = currentTimeIn5Min() - numberOf5MinIncrements
-        val now = currentTimeIn5Min()
-        for (entry in stepsMap.entries) {
-            if (entry.key in (thirtyMinAgo + 1)..now) {
-                stepCount += entry.value
-            }
-        }
-        return stepCount
-    }
-
-    private companion object {
-
-        val WINDOWS_MINUTES = listOf(5, 10, 15, 30, 60, 180)
+        // Never hold the sensor lock during serialization or transport.
+        onSample(sample)
     }
 }

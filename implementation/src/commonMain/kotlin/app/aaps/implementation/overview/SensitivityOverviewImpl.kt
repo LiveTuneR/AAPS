@@ -60,7 +60,7 @@ class SensitivityOverviewImpl(
 
     override suspend fun build(): SensitivityOverviewData {
         val lastAutosensData = iobCobCalculator.ads.getLastAutosensData("Overview", aapsLogger, dateUtil)
-        val lastAutosensRatio = lastAutosensData?.autosensResult?.ratio
+        val lastAutosensRatio = lastAutosensData?.autosensResult?.takeUnless { it.invalidInput }?.ratio?.takeIf { it > 0.0 && (it * 100).isFinite() }
         val lastAutosensPercent = lastAutosensRatio?.let { it * 100 }
 
         val isEnabled = if (config.AAPSCLIENT) preferences.get(BooleanNonKey.AutosensUsedOnMainPhone)
@@ -68,7 +68,7 @@ class SensitivityOverviewImpl(
 
         val profile = profileFunction.getProfile()
         val request = loop.lastRun?.request
-        val isfMgdl = profile?.getProfileIsfMgdl()
+        val isfMgdl = profile?.getProfileIsfMgdl()?.takeIf { it.isFinite() && it > 0.0 }
         val variableSens =
             if (config.APS) request?.variableSens ?: 0.0
             else if (config.AAPSCLIENT) processedDeviceStatusData.getAPSResult()?.variableSens ?: 0.0
@@ -85,7 +85,7 @@ class SensitivityOverviewImpl(
             if (config.APS) (request?.rawData() as? RT)?.sensitivityRatio ?: request?.autosensResult?.ratio
             else if (config.AAPSCLIENT) processedDeviceStatusData.openAPSData.suggested?.sensitivityRatio
             else null
-            )?.takeIf { it > 0.0 } ?: 1.0
+            )?.takeIf { it > 0.0 && (it * 100).isFinite() && (isfMgdl == null || (isfMgdl / it).isFinite()) } ?: 1.0
         // The algorithm's ratio is worth naming only when it reads differently than the autosens
         // value shown above. Both lines print whole percent, so comparing the raw numbers would
         // print the same percentage twice: autosens is computed again on every new reading, while
@@ -100,7 +100,8 @@ class SensitivityOverviewImpl(
         var isfStep = IsfStep.SAME
         val lines = ArrayList<String>()
 
-        if (variableSens != isfMgdl && variableSens != 0.0 && isfMgdl != null) {
+        val isVariableIsf = variableSens != isfMgdl && variableSens.isFinite() && variableSens > 0.0 && isfMgdl != null
+        if (isVariableIsf) {
             // Variable ISF branch — hide "AS: 100%" from overview when ratio is exactly 100%
             lastAutosensPercent?.let {
                 if (it != 100.0)
@@ -124,8 +125,7 @@ class SensitivityOverviewImpl(
             }
         } else {
             // Standard autosens-only branch — hide "AS: 100%" from chip but always show in dialog
-            lastAutosensData?.let {
-                val pct = it.autosensResult.ratio * 100
+            lastAutosensPercent?.let { pct ->
                 if (pct != 100.0)
                     asText = rh.gs(CoreUiStrings.autosens_short, pct)
                 lines.add(rh.gs(CoreUiStrings.autosens_long, pct))
@@ -156,14 +156,15 @@ class SensitivityOverviewImpl(
         }
 
         return SensitivityOverviewData(
-            asText = asText,
+            asText = if (isEnabled) asText else "",
             isfFrom = isfFrom,
             isfTo = isfTo,
             isfStep = isfStep,
             lines = lines,
             ratio = lastAutosensRatio ?: 1.0,
             isEnabled = isEnabled,
-            hasData = lastAutosensData != null
+            hasData = lastAutosensRatio != null,
+            isVariableIsf = isVariableIsf
         )
     }
 

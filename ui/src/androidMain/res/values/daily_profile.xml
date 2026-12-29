@@ -19,6 +19,7 @@
     <string name="review_tag_unknown">Unknown</string>
     <string name="review_tag_with">With food</string>
     <string name="review_tag_without">Without food</string>
+    <string name="review_tag_low">Treating a low</string>
     <string name="review_filter_all">All</string>
     <string name="review_filter_repeat">Repeat within 3 h</string>
     <string name="review_filter_gaps">Sensor gaps</string>

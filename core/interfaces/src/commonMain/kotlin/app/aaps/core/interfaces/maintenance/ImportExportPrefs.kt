@@ -47,7 +47,15 @@ data class ExportPreparation(
 interface ImportExportPrefs {
 
     fun exportCustomWatchface(customWatchface: CwfData, withDate: Boolean = true)
-    fun exportSharedPreferencesNonInteractive(password: String): Boolean
+
+    /**
+     * The settings export that runs with no user present, from an automation rule.
+     *
+     * It writes to the same places as the manual export and waits for each of them, the cloud upload
+     * too. Each place has its own result, and `null` means the user did not choose it. When both are
+     * `null`, nothing was exported: for example, the cloud was chosen but is not signed in.
+     */
+    suspend fun exportSharedPreferencesNonInteractive(password: String): ExportResult
     fun exportUserEntriesCsv()
     suspend fun executeCsvExport(): ExportResult
 
@@ -131,7 +139,9 @@ interface ImportExportPrefs {
          * a v4 file, which carries the list itself. The user has to be told: the new insulin is not the
          * running one until a profile switch selects it.
          */
-        val importedInsulins: List<String> = emptyList()
+        val importedInsulins: List<String> = emptyList(),
+        /** Importable pump settings intentionally skipped where no local key was present. */
+        val pumpMissingLocally: Int = 0
     )
 
     /**

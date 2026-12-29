@@ -1,6 +1,8 @@
 package app.aaps.plugins.sync.nsclientV3.clientcontrol
 
 import app.aaps.core.interfaces.clientcontrol.ClientControlActionDispatcher
+import app.aaps.core.interfaces.clientcontrol.ActionProgress
+import app.aaps.core.interfaces.clientcontrol.FailureReason
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.keys.BooleanKey
@@ -51,6 +53,28 @@ class PreferencesClientPublisherTest {
         whenever(preferences.get(key as BooleanNonPreferenceKey)).thenReturn(true)
         whenever(preferences.get(LongComposedKey.SyncedPrefModified, key.key)).thenReturn(100L)
         sut = PreferencesClientPublisher(preferences, clientControlRoundTrip, config, rh, aapsLogger)
+    }
+
+    @Test
+    fun localBusyRetainsKeysButNeverRetriesAnUnconfirmedWrite() = runTest {
+        val pct = IntKey.OverviewBolusPercentage
+        whenever(preferences.get(pct as IntNonPreferenceKey)).thenReturn(80)
+        whenever(preferences.get(LongComposedKey.SyncedPrefModified, pct.key)).thenReturn(200L)
+        whenever(clientControlRoundTrip.run(any(), any())).thenReturn(
+            ActionProgress.Rejected(FailureReason.Busy), ActionProgress.Unconfirmed(FailureReason.NoReply))
+        sut.start(backgroundScope)
+        runCurrent()
+        changes.emit(key)
+        advanceTimeBy(30_000); runCurrent()
+        verify(clientControlRoundTrip).run(any(), any())
+        changes.emit(pct)
+        advanceTimeBy(1600); runCurrent()
+        verify(clientControlRoundTrip).run(
+            eq(ClientControlActionDispatcher.Command.PreferenceEdit(mapOf(key.key to ("true" to 100L), pct.key to ("80" to 200L)))), any())
+        changes.emit(pct)
+        advanceTimeBy(1600); runCurrent()
+        verify(clientControlRoundTrip).run(
+            eq(ClientControlActionDispatcher.Command.PreferenceEdit(mapOf(pct.key to ("80" to 200L)))), any())
     }
 
     @Test

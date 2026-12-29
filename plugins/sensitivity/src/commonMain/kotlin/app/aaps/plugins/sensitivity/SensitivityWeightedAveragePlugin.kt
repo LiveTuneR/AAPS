@@ -70,7 +70,8 @@ class SensitivityWeightedAveragePlugin(
         profileSwitches: List<PS>
     ): AutosensResult {
         val hoursForDetection = preferences.get(IntKey.AutosensPeriod)
-        if (ads.autosensDataTable.size() < 4) {
+        val table = ads.autosensDataTable
+        if (table.size() < 4) {
             aapsLogger.debug(LTag.AUTOSENS, "No autosens data available. lastDataTime=" + ads.lastDataTime(dateUtil))
             return AutosensResult()
         }
@@ -84,23 +85,14 @@ class SensitivityWeightedAveragePlugin(
             return AutosensResult()
         }
         val pastSensitivity = StringBuilder()
-        // start the scan at the detection window instead of walking the whole table on every call
-        var index = firstIndexAtOrAfter(ads.autosensDataTable, toTime - hoursForDetection * 60 * 60 * 1000L)
+        // The workflow's copy is sorted by observation time. Include the exact lower bound.
+        val cutoff = toTime - hoursForDetection * 60 * 60 * 1000L
+        val zone = SystemTimeZone.current()
+        var index = firstIndexAtOrAfter(table, maxOf(fromTime, cutoff))
         val data = LongSparseArray<Double>()
-        while (index < ads.autosensDataTable.size()) {
-            val autosensData = ads.autosensDataTable.valueAt(index)
-            if (autosensData.time < fromTime) {
-                index++
-                continue
-            }
-            if (autosensData.time > toTime) {
-                index++
-                continue
-            }
-            if (autosensData.time < toTime - hoursForDetection * 60 * 60 * 1000L) {
-                index++
-                continue
-            }
+        while (index < table.size()) {
+            val autosensData = table.valueAt(index)
+            if (autosensData.time > toTime) break
 
             // reset deviations after site change
             if (siteChanges.isTherapyEventEvent5minBack(autosensData.time)) {
@@ -118,22 +110,17 @@ class SensitivityWeightedAveragePlugin(
             //set positive deviations to zero if bg < 80
             if (autosensData.bg < 80 && deviation > 0) deviation = 0.0
 
-            //data.append(autosensData.time);
             val reverseWeight = (toTime - autosensData.time) / (5 * 60 * 1000L)
             if (autosensData.validDeviation) data.append(reverseWeight, deviation)
             pastSensitivity.append(autosensData.pastSensitivity)
-            val secondsFromMidnight = MidnightTime.secondsFromMidnight(autosensData.time, SystemTimeZone.current())
+            val secondsFromMidnight = MidnightTime.secondsFromMidnight(autosensData.time, zone)
             if (secondsFromMidnight % 3600 < 2.5 * 60 || secondsFromMidnight % 3600 > 57.5 * 60) {
                 pastSensitivity.append("(").append((secondsFromMidnight / 3600.0).roundToInt()).append(")")
             }
             index++
         }
-        if (data.size() == 0) {
-            aapsLogger.debug(LTag.AUTOSENS, "Data size: " + data.size() + " fromTime: " + dateUtil.dateAndTimeString(fromTime) + " toTime: " + dateUtil.dateAndTimeString(toTime))
-            return AutosensResult()
-        } else {
-            aapsLogger.debug(LTag.AUTOSENS, "Data size: " + data.size() + " fromTime: " + dateUtil.dateAndTimeString(fromTime) + " toTime: " + dateUtil.dateAndTimeString(toTime))
-        }
+        aapsLogger.debug(LTag.AUTOSENS) { "Data size: ${data.size()} fromTime: ${dateUtil.dateAndTimeString(fromTime)} toTime: ${dateUtil.dateAndTimeString(toTime)}" }
+        if (data.size() == 0) return AutosensResult()
         var weightedSum = 0.0
         var weights = 0.0
         val highestWeight = data.keyAt(data.size() - 1)
@@ -150,10 +137,9 @@ class SensitivityWeightedAveragePlugin(
         val sens = current.sens
         val ratioLimit = ""
         val sensResult: String
-        aapsLogger.debug(LTag.AUTOSENS, "Records: $index   $pastSensitivity")
+        aapsLogger.debug(LTag.AUTOSENS) { "Records: $index   $pastSensitivity" }
         val average = weightedSum / weights
-        val basalOff = average * (60 / 5.0) / sens
-        val ratio = 1 + basalOff / profile.getMaxDailyBasal()
+        val ratio = checkedRatio(average, sens, profile.getMaxDailyBasal()) ?: return rejectInvalidInput()
         sensResult = when {
             average < 0 -> "Excess insulin sensitivity detected"
             average > 0 -> "Excess insulin resistance detected"
@@ -164,12 +150,7 @@ class SensitivityWeightedAveragePlugin(
             ratio, current.cob, pastSensitivity.toString(), ratioLimit,
             sensResult, data.size()
         )
-        aapsLogger.debug(
-            LTag.AUTOSENS, "Sensitivity to: "
-                + dateUtil.dateAndTimeString(toTime) +
-                " ratio: " + output.ratio
-                + " mealCOB: " + current.cob
-        )
+        aapsLogger.debug(LTag.AUTOSENS) { "Sensitivity to: ${dateUtil.dateAndTimeString(toTime)} ratio: ${output.ratio} mealCOB: ${current.cob}" }
         return output
     }
 

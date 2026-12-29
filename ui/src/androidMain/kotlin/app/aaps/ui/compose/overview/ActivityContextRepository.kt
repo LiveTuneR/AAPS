@@ -1,6 +1,7 @@
 package app.aaps.ui.compose.overview
 
 import android.content.Context
+import app.aaps.core.interfaces.telemetry.LegacyApexRecords
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.ExerciseSessionRecord
@@ -88,8 +89,7 @@ internal class ActivityContextRepository(private val context: Context) {
                 return@withContext ActivitySnapshot(ActivityAccess.PERMISSION_REQUIRED)
             // Read only the original receipt time of a record just returned by Health Connect.
             // A cached exercise, step count or pulse can never provide a result on its own.
-            val cached = context.getSharedPreferences("activity_context_shadow", Context.MODE_PRIVATE)
-                .getString("events_v1", null)
+            val cached = (context.applicationContext as? LegacyApexRecords)?.legacyActivityReceipts()
             val read = System.currentTimeMillis()
             val start = from.toEpochMilli()
             val first = firstReceipt(cached, exercise.metadata.id, origin, start, read)

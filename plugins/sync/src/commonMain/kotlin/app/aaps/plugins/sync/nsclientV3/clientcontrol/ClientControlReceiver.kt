@@ -24,8 +24,10 @@ import app.aaps.core.interfaces.queue.CommandQueue
 import app.aaps.core.interfaces.resources.TextResolver
 import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.interfaces.scenes.SceneAutomationApi
+import app.aaps.core.interfaces.scenes.SceneChange
 import app.aaps.core.interfaces.scenes.SceneAutomationResult
 import app.aaps.core.interfaces.utils.DateUtil
+import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.LongComposedKey
 import app.aaps.core.keys.interfaces.BooleanNonPreferenceKey
 import app.aaps.core.keys.interfaces.ClientRole
@@ -35,6 +37,8 @@ import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.core.keys.interfaces.StringNonPreferenceKey
 import app.aaps.core.keys.interfaces.SyncDirection
 import app.aaps.core.keys.interfaces.UnitDoublePreferenceKey
+import app.aaps.core.interfaces.profile.OverviewMarks
+import app.aaps.core.keys.UnitDoubleKey
 import app.aaps.core.nssdk.interfaces.NSAndroidClient
 import app.aaps.core.nssdk.localmodel.clientcontrol.AckEnvelope
 import app.aaps.core.nssdk.localmodel.clientcontrol.AckPhase
@@ -76,8 +80,8 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
  * Master-side receiver for inbound client-control envelopes.
  *
  * One entry point feeds the verify-and-ack pipeline: [onSettingsDocChanged], called from the WS
- * create/update listener with the doc already in hand. There is no polling path: client control is
- * on only in hardened mode, and hardened mode keeps the WebSocket on.
+ * create/update listener with the doc already in hand. There is no polling path: while client control
+ * is on, the master keeps the WebSocket on (`NSClientV3Plugin.websocketNeeded`).
  *
  * Replay protection sits between parse and dispatch, in this order:
  * 1. HMAC signature against the stored secret for the envelope's clientId
@@ -176,6 +180,7 @@ class ClientControlReceiver(
             var lastWrite = 0L
             bolusProgressData.state.collect { st ->
                 val previous = prev // snapshot: prev is a mutated captured var, so it can't smart-cast in the when
+                val cleared = if (st == null) previous else st.takeIf { it.endedEarly }
                 val clientId = progressClientId.load()
                 // TTL guards only the PRE-delivery window (a commit that never starts a pump bolus). Once delivery
                 // has started (progressDelivering) we keep mirroring until the terminal frame regardless of elapsed
@@ -186,8 +191,8 @@ class ClientControlReceiver(
                 val ownBolus = bolusProgressData.currentGeneration > progressArmedGeneration
                 if (clientId != null && armedFresh && ownBolus && st?.isSMB != true) {
                     when {
-                        st == null && previous != null  -> { // ended before 100 (pump failure / cancel)
-                            writeProgress(clientId, ProgressPhase.Cleared, previous)
+                        cleared != null                 -> { // ended before 100 (pump failure / cancel)
+                            writeProgress(clientId, ProgressPhase.Cleared, cleared)
                             progressClientId.store(null)
                             progressDelivering = false
                             stopProgressHeartbeat()
@@ -231,7 +236,7 @@ class ClientControlReceiver(
                 val st = bolusProgressData.state.value ?: continue
                 // Re-check the live state right before writing so a heartbeat that wins a race with a terminal
                 // frame doesn't re-publish an Active after Complete/Cleared.
-                if (progressDelivering && !st.isSMB && st.percent < 100 &&
+                if (progressDelivering && !st.isSMB && !st.endedEarly && st.percent < 100 &&
                     bolusProgressData.currentGeneration > progressArmedGeneration
                 ) writeProgress(clientId, ProgressPhase.Active, st)
             }
@@ -364,13 +369,13 @@ class ClientControlReceiver(
         // typically. Treat it the same as an unknown type: advance the counter so the next
         // envelope can be processed.
         val message = runCatching { json.decodeFromString(ClientControlMessage.serializer(), envelope.payload) }.getOrNull()
-        // Master policy gate: when client control is off (hardened mode off — on the master it is the switch, and
-        // while it is on the WebSocket is kept on too), reject mutating commands cleanly (signed Done/Failed ACK)
+        // Master policy gate: when client control is off (the switch; while it is on, the WebSocket is kept on
+        // too), reject mutating commands cleanly (signed Done/Failed ACK)
         // instead of silently dropping them — a silent drop times the client out → Unconfirmed → a false "master
         // offline" alarm in the toggle-propagation race window. Exempts Hello (pairing must still work while disabled)
         // and Ping (a liveness probe). Placed BEFORE the Hello branch so that branch stays adjacent to (and keeps
         // exhaustive) the when(message) below. Consume the counter like expiry.
-        if (message !is ClientControlMessage.Hello && message !is ClientControlMessage.Ping && !preferences.hardenedMode) {
+        if (message !is ClientControlMessage.Hello && message !is ClientControlMessage.Ping && !preferences.get(BooleanKey.AllowClientControl)) {
             authorizedRepository.bumpLastSeen(entry.clientId, envelope.counter, now)
             nsClientRepository.addLog("◄ CLIENTCTL", "control disabled, rejecting ${envelope.type} from ${entry.name}")
             aapsLogger.warn(LTag.NSCLIENT, "ClientControl: $identifier rejected — client control disabled on master")
@@ -423,6 +428,8 @@ class ClientControlReceiver(
             is ClientControlMessage.ScenePrepare      -> onVerifiedScenePrepare(entry, envelope, message, now)
             is ClientControlMessage.SceneCommit       -> onVerifiedSceneCommit(entry, envelope, message, now)
             is ClientControlMessage.SceneStop         -> onVerifiedSceneStop(entry, envelope, message, now)
+            is ClientControlMessage.SceneChangePrepare -> onVerifiedSceneChangePrepare(entry, envelope, message, now)
+            is ClientControlMessage.SceneChangeCommit -> onVerifiedSceneChangeCommit(entry, envelope, message, now)
             is ClientControlMessage.PreferencesUpdate -> onVerifiedPreferencesUpdate(entry, envelope, message, now)
             is ClientControlMessage.BolusPrepare      -> onVerifiedBolusPrepare(entry, envelope, message, now)
             is ClientControlMessage.BolusCommit       -> onVerifiedBolusCommit(entry, envelope, message, now)
@@ -460,7 +467,9 @@ class ClientControlReceiver(
 
         is ClientControlMessage.ScenePrepare,
         is ClientControlMessage.SceneCommit,
-        is ClientControlMessage.SceneStop         -> ClientRole.Caregiver
+        is ClientControlMessage.SceneStop,
+        is ClientControlMessage.SceneChangePrepare,
+        is ClientControlMessage.SceneChangeCommit -> ClientRole.Caregiver
 
         // Presets and synced settings all travel as this one message, so defining them is what an admin may add.
         is ClientControlMessage.PreferencesUpdate -> ClientRole.Admin
@@ -473,8 +482,6 @@ class ClientControlReceiver(
         when (entry.state) {
             ClientState.Pending -> {
                 authorizedRepository.markActive(entry.clientId, envelope.counter, now)
-                // Keep client control as it is now, also after leaving simple mode later.
-                preferences.storeClientControlSwitchIfUnset()
                 // Pair-complete: drop the wrapped offer doc so the brute-force window closes the moment
                 // the secret is no longer needed for fetching. Without this, the offer would linger up
                 // to pairExpiresAt giving an attacker the full window even though pairing already
@@ -641,6 +648,52 @@ class ClientControlReceiver(
         val result = sceneAutomationApi.commitScene(message.bolusId, { err = it.comment }, owner = entry.clientId)
         val activated = result is MasterActionExecutor.ConfirmResult.Delivered
         nsClientRepository.addLog("◄ CLIENTCTL", "scene.commit id=${message.bolusId} from ${entry.name}: ${if (activated) "activated" else "no-pending"}")
+        return when {
+            result is MasterActionExecutor.ConfirmResult.NoPending -> AckOutcome(AckStatus.Failed, FailureReason.NoPendingBolus.name)
+            err != null                                           -> AckOutcome(AckStatus.Failed, FailureReason.ExecutionFailed.name, err)
+            else                                                  -> AckOutcome(AckStatus.Ok, null)
+        }
+    }
+
+    /**
+     * Client asked to PREPARE a change of the running scene: the master checks it against ITS running scene, AUTHORS
+     * the confirmation lines, parks it for this client, and returns the preview in the SIGNED payload, as for a scene
+     * start. Nothing changes yet (a [ClientControlMessage.SceneChangeCommit] follows).
+     */
+    private suspend fun onVerifiedSceneChangePrepare(entry: AuthorizedClient, envelope: SignedEnvelope, message: ClientControlMessage.SceneChangePrepare, now: Long): AckOutcome {
+        authorizedRepository.bumpLastSeen(entry.clientId, envelope.counter, now)
+        val change = SceneChange(endsAt = message.endsAt, profilePercentage = message.profilePercentage, targetMgdl = message.targetMgdl, smb = message.smb)
+        return when (val result = sceneAutomationApi.prepareSceneChange(change, owner = entry.clientId)) {
+            is MasterActionExecutor.PrepareResult.Error   -> {
+                nsClientRepository.addLog("◄ CLIENTCTL", "scene.change.prepare from ${entry.name}: ${result.message}")
+                AckOutcome(AckStatus.Failed, FailureReason.ExecutionFailed.name, result.message)
+            }
+
+            MasterActionExecutor.PrepareResult.NoAction   -> {
+                nsClientRepository.addLog("◄ CLIENTCTL", "scene.change.prepare from ${entry.name}: no action")
+                AckOutcome(AckStatus.Failed, FailureReason.NoAction.name)
+            }
+
+            is MasterActionExecutor.PrepareResult.Preview -> {
+                val preview = BolusPreview(
+                    bolusId = result.bolusId,
+                    lines = result.lines.map { ConfirmationLineDto(it.role.name, it.text) },
+                    advisorApplies = false,
+                    advisorLines = emptyList()
+                )
+                nsClientRepository.addLog("◄ CLIENTCTL", "scene.change.prepare from ${entry.name}")
+                AckOutcome(AckStatus.Ok, null, json.encodeToString(BolusPreview.serializer(), preview))
+            }
+        }
+    }
+
+    /** Client confirmed a prepared change: applied EXACTLY once, to the scene it was prepared for. */
+    private suspend fun onVerifiedSceneChangeCommit(entry: AuthorizedClient, envelope: SignedEnvelope, message: ClientControlMessage.SceneChangeCommit, now: Long): AckOutcome {
+        authorizedRepository.bumpLastSeen(entry.clientId, envelope.counter, now)
+        var err: String? = null
+        val result = sceneAutomationApi.commitSceneChange(message.bolusId, { err = it.comment }, owner = entry.clientId)
+        val changed = result is MasterActionExecutor.ConfirmResult.Delivered && err == null
+        nsClientRepository.addLog("◄ CLIENTCTL", "scene.change.commit id=${message.bolusId} from ${entry.name}: ${if (changed) "changed" else err ?: "no-pending"}")
         return when {
             result is MasterActionExecutor.ConfirmResult.NoPending -> AckOutcome(AckStatus.Failed, FailureReason.NoPendingBolus.name)
             err != null                                           -> AckOutcome(AckStatus.Failed, FailureReason.ExecutionFailed.name, err)
@@ -860,6 +913,7 @@ class ClientControlReceiver(
     private suspend fun onVerifiedPreferencesUpdate(entry: AuthorizedClient, envelope: SignedEnvelope, message: ClientControlMessage.PreferencesUpdate, now: Long): AckOutcome {
         authorizedRepository.bumpLastSeen(entry.clientId, envelope.counter, now)
         val applied = mutableListOf<String>()
+        val marks = mutableMapOf<UnitDoubleKey, Pair<Double, Long>>()
         message.prefs.forEach { (keyString, pushed) ->
             val key = preferences.get(keyString)
             if (key == null || key.sync?.direction != SyncDirection.Bidirectional) {
@@ -916,7 +970,11 @@ class ClientControlReceiver(
 
                 is UnitDoublePreferenceKey -> {
                     val value = pushed.value.toDoubleOrNull()
-                    if (value == null) {
+                    if (key is UnitDoubleKey && OverviewMarks.contains(key)) {
+                        marks[key] = (value ?: Double.NaN) to pushed.lastModified
+                        return@forEach
+                    }
+                    if (value == null || !value.isFinite()) {
                         aapsLogger.warn(LTag.NSCLIENT, "ClientControl: preferences.update from ${entry.name} bad double for $keyString: '${pushed.value}'")
                         return@forEach
                     }
@@ -927,6 +985,10 @@ class ClientControlReceiver(
                 else                       ->
                     aapsLogger.warn(LTag.NSCLIENT, "ClientControl: preferences.update from ${entry.name} unsupported key type for $keyString")
             }
+        }
+        if (marks.isNotEmpty()) {
+            if (OverviewMarks.applyRemote(preferences, marks)) applied += marks.keys.map { it.key }
+            else aapsLogger.warn(LTag.NSCLIENT, "Ignored invalid overview marks")
         }
         nsClientRepository.addLog("◄ CLIENTCTL", "preferences.update from ${entry.name}: " + if (applied.isEmpty()) "nothing applied" else "applied ${applied.joinToString()}")
         if (applied.isNotEmpty()) uel.log(Action.REMOTE_CONFIG_CHANGED, Sources.NSClient, note = "${entry.name}: ${applied.joinToString()}")

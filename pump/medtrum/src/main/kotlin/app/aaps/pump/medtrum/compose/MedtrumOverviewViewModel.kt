@@ -1,6 +1,5 @@
 package app.aaps.pump.medtrum.compose
 
-import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.PlayArrow
@@ -84,8 +83,7 @@ class MedtrumOverviewViewModel(
     val medtrumPump: MedtrumPump,
     private val ch: ConcentrationHelper,
     private val preferences: Preferences,
-    private val uel: UserEntryLogger,
-    private val context: Context
+    private val uel: UserEntryLogger
 ) : ViewModel() {
 
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
@@ -128,7 +126,6 @@ class MedtrumOverviewViewModel(
     }.stateIn(scope, SharingStarted.WhileSubscribed(5000), buildInitialState())
 
     override fun onCleared() {
-        super.onCleared()
         scope.cancel()
     }
 

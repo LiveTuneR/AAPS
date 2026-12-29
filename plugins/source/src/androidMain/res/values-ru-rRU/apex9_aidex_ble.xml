@@ -1,0 +1,30 @@
+<resources>
+    <string name="aidex_ble_title">AiDEX BLE · Напрямую</string>
+    <string name="aidex_ble_description">Экспериментальный источник для уже работающего передатчика. Показания поступают в AAPS и могут влиять на петлю. Требуется проверка совместимости. Если глюкоза поступает из LumiFlex, сохраните текущий источник.</string>
+    <string name="aidex_ble_off">Передатчик не подключён</string>
+    <string name="aidex_ble_search">Поиск выбранного передатчика</string>
+    <string name="aidex_ble_connecting">Устанавливается связь по Bluetooth</string>
+    <string name="aidex_ble_pair">Ожидание сопряжения</string>
+    <string name="aidex_ble_waiting">Ожидание свежего показания</string>
+    <string name="aidex_ble_live">Показания поступают</string>
+    <string name="aidex_ble_loading">Показания поступают, восстанавливаем историю</string>
+    <string name="aidex_ble_signal">Нет свежих показаний. Повторим подключение автоматически.</string>
+    <string name="aidex_ble_bond">Ошибка сопряжения. Проверьте номер передатчика и сопряжение в Android.</string>
+    <string name="aidex_ble_clock">Нет достоверного времени запуска сенсора. Проверьте исходное приложение.</string>
+    <string name="aidex_ble_permission">Нужен доступ к Bluetooth</string>
+    <string name="aidex_ble_radio">Bluetooth недоступен</string>
+    <string name="aidex_ble_multiple">Номер подходит нескольким устройствам</string>
+    <string name="aidex_ble_unsupported">Служба этого сенсора не поддерживается</string>
+    <string name="aidex_ble_storage">Не удалось сохранить глюкозу</string>
+    <string name="aidex_ble_conflict">Разные значения глюкозы за одну минуту. Проверьте источник.</string>
+    <string name="aidex_ble_warning">AiDEX BLE. %1$s</string>
+    <string name="aidex_ble_at">Последнее измерение · %1$s</string>
+    <string name="aidex_ble_history">Обработано замеров из истории · %1$d</string>
+    <string name="aidex_ble_incomplete">История восстановлена не полностью</string>
+    <string name="aidex_ble_settings">Настройки Android</string>
+    <string name="aidex_ble_serial">Номер передатчика</string>
+    <string name="aidex_ble_exclusive">Это мой передатчик. Другие приложения к нему не подключены.</string>
+    <string name="aidex_ble_connect">Подключить</string>
+    <string name="aidex_ble_forget">Отключить и забыть на этом телефоне</string>
+    <string name="aidex_ble_expired">Срок сеанса сенсора закончился. Проверьте передатчик.</string>
+</resources>

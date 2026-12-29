@@ -46,7 +46,6 @@ import kotlinx.datetime.UtcOffset
 import kotlinx.datetime.asTimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.number
-import kotlinx.datetime.offsetAt
 import kotlinx.datetime.toInstant
 import kotlinx.datetime.toLocalDateTime
 import kotlin.math.absoluteValue
@@ -1329,6 +1328,9 @@ class Pump(
         IGNORED_REDUNDANT_100_TBR
     }
 
+    /** Values read from the pump's display and checked against the expected result. */
+    data class VerifiedTbr(val outcome: SetTbrOutcome, val percentage: Int, val remainingMinutes: Int)
+
     /**
      * Sets the Combo's current temporary basal rate (TBR) via the remote terminal (RT) mode.
      *
@@ -1388,8 +1390,16 @@ class Pump(
      * @throws AlertScreenException if alerts occurs during this call, and they
      *   aren't a W6 warning (those are handled by this function).
      */
-    @OptIn(ExperimentalTime::class)
     suspend fun setTbr(
+        percentage: Int,
+        durationInMinutes: Int,
+        type: Tbr.Type,
+        force100Percent: Boolean = false
+    ): SetTbrOutcome = setTbrWithReport(percentage, durationInMinutes, type, force100Percent).outcome
+
+    /** Same operation as [setTbr], retaining the verified readback for status reporting. */
+    @OptIn(ExperimentalTime::class)
+    suspend fun setTbrWithReport(
         percentage: Int,
         durationInMinutes: Int,
         type: Tbr.Type,
@@ -1555,7 +1565,7 @@ class Pump(
             )
         }
 
-        return@executeCommand result
+        return@executeCommand VerifiedTbr(result, actualTbrPercentage, actualTbrDuration)
     }
 
     /**

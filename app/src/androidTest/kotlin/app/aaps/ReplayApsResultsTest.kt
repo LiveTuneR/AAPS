@@ -21,6 +21,7 @@ import app.aaps.core.utils.JsonHelper
 import app.aaps.di.newStaticInjector
 import app.aaps.di.testGraphs
 import app.aaps.plugins.aps.openAPSAMA.DetermineBasalAdapterAMAJS
+import app.aaps.plugins.aps.openAPSAMA.DetermineBasalResultAMAFromJS
 import app.aaps.plugins.aps.openAPSAMA.OpenAPSAMAPlugin
 import app.aaps.plugins.aps.openAPSSMB.DetermineBasalAdapterSMBJS
 import app.aaps.plugins.aps.openAPSSMB.OpenAPSSMBPlugin
@@ -33,6 +34,7 @@ import org.json.JSONObject
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mozilla.javascript.NativeObject
 import org.skyscreamer.jsonassert.Customization
 import org.skyscreamer.jsonassert.JSONAssert
 import org.skyscreamer.jsonassert.JSONCompareMode
@@ -95,6 +97,23 @@ class ReplayApsResultsTest : AapsInstrumentedTest() {
             }
         }
         aapsLogger.info(LTag.CORE, "\n**********\nAMA: $amas\nSMB: $smbs\nDynISFs: $dynisfs\nAutoISFs: $autoisfs\nJS time: $jsTime\nKT time: $ktTime\n**********")
+    }
+
+    @Test
+    fun amaReplayAcceptsBothIntegralAndFractionalRhinoNumbers() {
+        for (rate in listOf<Number>(0, 1, 0.25)) {
+            val values = NativeObject().apply {
+                put("reason", this, "numeric fixture")
+                put("eventualBG", this, 100)
+                put("snoozeBG", this, 90.5)
+                put("rate", this, rate)
+                put("duration", this, 30)
+            }
+            val result = DetermineBasalResultAMAFromJS(injector, values, JSONObject())
+            assertThat(result.rate).isEqualTo(rate.toDouble())
+            assertThat(result.duration).isEqualTo(30)
+            assertThat(result.isTempBasalRequested).isTrue()
+        }
     }
 
     private fun testOpenAPSSMB(filename: String, input: JSONObject, output: JSONObject, injector: MetroMemberInjector) {

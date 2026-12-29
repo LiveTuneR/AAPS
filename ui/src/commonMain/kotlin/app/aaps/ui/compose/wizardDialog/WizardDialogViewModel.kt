@@ -63,6 +63,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -115,6 +116,18 @@ class WizardDialogViewModel(
     val sideEffect: SharedFlow<SideEffect> = _sideEffect.asSharedFlow()
 
     private var wizard: BolusWizard? = null
+
+    // Own one prepare/confirmation in this screen. The master legitimately accepts independent
+    // preparations and only deduplicates confirmations that carry the SAME id.
+    private class Ticket(val preparedId: Long? = null)
+    private val activeSubmission = MutableStateFlow<Ticket?>(null)
+    internal val submission: StateFlow<Any?> = activeSubmission.asStateFlow()
+    private val submitted = Ticket()
+
+    override fun onCleared() {
+        activeSubmission.getAndUpdate { submitted }?.preparedId?.let(wizardExecutor::discard)
+        super.onCleared()
+    }
 
     /**
      * The stored bolus percentage this dialog has already taken into its own state.
@@ -263,6 +276,7 @@ class WizardDialogViewModel(
         val state = uiState.value
         val range = if (state.isMgdl) 0.0..500.0 else 0.0..30.0
         val clamped = value.coerceIn(range)
+        if (state.hasResult && clamped == state.bg) return
         // A change only: focusing the field and leaving it is not an edit, and the field keeps following readings.
         _uiState.update { it.copy(bg = clamped, bgEdited = it.bgEdited || clamped != it.bg) }
         recalculate()
@@ -271,6 +285,7 @@ class WizardDialogViewModel(
     fun updateCarbs(value: Int) {
         val state = uiState.value
         val clamped = value.coerceIn(0, state.maxCarbs)
+        if (state.hasResult && clamped == state.carbs) return
         _uiState.update { it.copy(carbs = clamped) }
         recalculate()
     }
@@ -278,11 +293,13 @@ class WizardDialogViewModel(
     fun addCarbs(increment: Int) {
         val state = uiState.value
         val newValue = (state.carbs + increment).coerceIn(0, state.maxCarbs)
+        if (state.hasResult && newValue == state.carbs) return
         _uiState.update { it.copy(carbs = newValue) }
         recalculate()
     }
 
     fun updatePercentage(value: Int) {
+        if (uiState.value.hasResult && value == uiState.value.percentage) return
         _uiState.update { it.copy(percentage = value) }
         recalculate()
     }
@@ -290,12 +307,14 @@ class WizardDialogViewModel(
     fun updateDirectCorrection(value: Double) {
         val state = uiState.value
         val clamped = value.coerceIn(-state.maxBolus, state.maxBolus)
+        if (state.hasResult && clamped == state.directCorrection) return
         _uiState.update { it.copy(directCorrection = clamped) }
         recalculate()
     }
 
     fun updateCarbTime(value: Int) {
         val clamped = value.coerceIn(-60, 60)
+        if (uiState.value.hasResult && clamped == uiState.value.carbTime) return
         // Eating later turns the "time to eat" alarm on, as in 3.x: when the time becomes positive, but only until the
         // user sets the switch. An alarm the user turned off stays off for the rest of the dialog, also when the time
         // goes back to 0 and later again, with "-" or because an emptied field counts as 0 (#5666).
@@ -309,6 +328,7 @@ class WizardDialogViewModel(
     }
 
     fun updateCarbsType(value: CarbsType) {
+        if (uiState.value.hasResult && value == uiState.value.carbsType) return
         _uiState.update { it.copy(carbsType = value) }
         recalculate()
     }
@@ -316,11 +336,13 @@ class WizardDialogViewModel(
     // The note and the alarm recalculate too: the confirmation and the record-only path read them from the
     // wizard of the last calculation, so a change made last was lost (#5415).
     fun updateNotes(value: String) {
+        if (uiState.value.hasResult && value == uiState.value.notes) return
         _uiState.update { it.copy(notes = value) }
         recalculate()
     }
 
     fun selectProfile(index: Int) {
+        if (uiState.value.hasResult && index == uiState.value.selectedProfileIndex) return
         _uiState.update { it.copy(selectedProfileIndex = index) }
         recalculate()
     }
@@ -409,13 +431,23 @@ class WizardDialogViewModel(
                 percentage = percentage ?: it.percentage
             )
         }
-        recalculateSuspend()
+        recalculateSuspend(invalidatePreview())
     }
 
     // --- Calculation ---
 
     private fun recalculate() {
-        viewModelScope.launch { recalculateSuspend() }
+        val calculation = invalidatePreview()
+        viewModelScope.launch { recalculateSuspend(calculation) }
+    }
+
+    // Drop the previous preview immediately, even when the dispatcher is busy, the profile
+    // disappears or a new database read suspends. A result always belongs to one set of inputs.
+    private fun invalidatePreview(): Int {
+        val generation = ++calculations
+        wizard = null
+        _uiState.update { it.copy(hasResult = false, okVisible = false, totalInsulin = 0.0, effectiveCarbs = 0, eCarbs = 0) }
+        return generation
     }
 
     /**
@@ -423,10 +455,10 @@ class WizardDialogViewModel(
      * typing a note starts one for every letter. Only the newest may keep its result. Else an older one that
      * ends last leaves a wizard with old inputs, and the confirmation and the record-only path use it (#5415).
      */
-    private var calculations = 0
+    @kotlin.concurrent.Volatile private var calculations = 0
 
-    private suspend fun recalculateSuspend() {
-        val calculation = ++calculations
+    private suspend fun recalculateSuspend(calculation: Int) {
+        if (calculation != calculations) return
         val state = uiState.value
         val profileStore = profileRepository.profile.value ?: return
 
@@ -564,9 +596,11 @@ class WizardDialogViewModel(
      * appScope: the screen pops on confirm, which would cancel viewModelScope before the write runs.
      */
     fun recordOnly() {
+        val confirmed = wizard ?: return
         val state = uiState.value
+        if (!state.hasResult || !state.forcedRecordOnly || !activeSubmission.compareAndSet(null, submitted)) return
         appScope.launch {
-            wizard?.executeRecordOnly(
+            confirmed.executeRecordOnly(
                 eCarbsGrams = state.eCarbs,
                 eCarbsDelayMinutes = state.eCarbsDelayMinutes + state.carbTime,
                 eCarbsDurationHours = state.eCarbsDurationHours
@@ -590,6 +624,8 @@ class WizardDialogViewModel(
      */
     fun deliverManualWizard() {
         val state = uiState.value
+        if (!state.hasResult || state.forcedRecordOnly || state.waitsForSmb || !hasAction()) return
+        val generation = calculations
         val effectiveCarbs = state.carbsType.carbsNow(state.carbs)
         // null → recompute on the master's active profile (index 0 = "Active"); else the selected stored profile by name.
         val profileName = if (state.selectedProfileIndex == 0) null else state.profileNames.getOrNull(state.selectedProfileIndex)
@@ -603,14 +639,49 @@ class WizardDialogViewModel(
         val label = rh.gs(CoreUiStrings.clientcontrol_action_deliver_bolus)
         // Counted from before the prepare, so on a client the confirmation closes before the master's pause ends.
         val closeAt = TimeSource.Monotonic.markNow() + SmbPause.MAX_DURATION
+        val ticket = Ticket()
+        if (!activeSubmission.compareAndSet(null, ticket)) return
         appScope.launch {
-            when (val prepared = wizardExecutor.prepare(WizardExecutor.WizardSource.Manual(inputs), label)) {
-                is ActionProgress.Prepared ->
+            val prepared = try {
+                wizardExecutor.prepare(WizardExecutor.WizardSource.Manual(inputs), label)
+            } catch (failure: Throwable) {
+                activeSubmission.compareAndSet(ticket, null)
+                throw failure
+            }
+            if (prepared !is ActionProgress.Prepared) activeSubmission.compareAndSet(ticket, null)
+            when (prepared) {
+                is ActionProgress.Prepared -> {
+                    val waiting = Ticket(prepared.id)
+                    if (!activeSubmission.compareAndSet(ticket, waiting)) {
+                        wizardExecutor.discard(prepared.id)
+                        return@launch
+                    }
+                    fun cancelTicket() {
+                        if (activeSubmission.compareAndSet(waiting, null)) wizardExecutor.discard(prepared.id)
+                    }
+                    if (generation != calculations || closeAt.hasPassedNow()) {
+                        cancelTicket()
+                        rxBus.send(EventShowDialog.Ok(title = rh.gs(CoreUiStrings.boluswizard),
+                            message = rh.gs(CoreUiStrings.clientcontrol_fail_no_pending_bolus)))
+                        return@launch
+                    }
+                    // A replaced modal might never emit its Cancel. The existing master deadline
+                    // still bounds the lifetime of that specific ticket.
+                    val timeout = viewModelScope.launch {
+                        kotlinx.coroutines.delay(-closeAt.elapsedNow())
+                        cancelTicket()
+                    }
                     showWizardBolusConfirmation(
                         rxBus, rh, rh.gs(CoreUiStrings.boluswizard), IcCalculator, prepared.advisorApplies, prepared.lines, prepared.advisorLines,
                         closeAt = closeAt,
-                        onCancel = { wizardExecutor.discard(prepared.id) }
-                    ) { asAdvisor ->
+                        onCancel = { timeout.cancel(); cancelTicket() }
+                    ) confirm@{ asAdvisor ->
+                        timeout.cancel()
+                        if (closeAt.hasPassedNow()) {
+                            cancelTicket()
+                            return@confirm
+                        }
+                        if (!activeSubmission.compareAndSet(waiting, submitted)) return@confirm
                         // Confirmed → close the wizard (Cancel leaves it open with inputs intact, like the insulin dialog).
                         _sideEffect.tryEmit(SideEffect.NavigateBack)
                         appScope.launch {
@@ -628,6 +699,7 @@ class WizardDialogViewModel(
                             }
                         }
                     }
+                }
                 // Master-local compute failure (no modal) or client offline; a client round-trip failure already showed on the app modal.
                 is ActionProgress.Rejected ->
                     if (!config.AAPSCLIENT || prepared.reason.isNotDeliveryError())

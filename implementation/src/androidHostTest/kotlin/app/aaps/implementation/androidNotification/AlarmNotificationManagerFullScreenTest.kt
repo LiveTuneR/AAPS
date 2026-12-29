@@ -1,6 +1,7 @@
 package app.aaps.implementation.androidNotification
 
 import android.app.Activity
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -121,6 +122,21 @@ class AlarmNotificationManagerFullScreenTest {
     }
 
     @Test
+    fun acknowledgingBeforeTheWakeUpOnlyCancelsThisCardsPendingOperations() {
+        val alarms = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        org.robolectric.shadows.ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val other = PendingIntent.getBroadcast(context, 23, Intent("other").setPackage(context.packageName), PendingIntent.FLAG_IMMUTABLE)
+        alarms.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 60_000L, other)
+        val before = shadowOf(alarms).scheduledAlarms.size
+        val sut = sut()
+        sut.postFullScreenAlarm(status = "Check", title = "AAPS", sound = AlarmSound.ALARM)
+        assertThat(shadowOf(alarms).scheduledAlarms.size).isEqualTo(before + 2)
+        sut.cancelAlarm()
+        assertThat(shadowOf(alarms).scheduledAlarms.size).isEqualTo(before)
+        assertThat(sut.unansweredAlarmIntent()).isNull()
+    }
+
+    @Test
     fun theAlarmScreenCanBeOpenedAgainUntilTheAlarmIsAnswered() {
         val sut = sut()
         assertThat(sut.unansweredAlarmIntent()).isNull()
@@ -136,6 +152,32 @@ class AlarmNotificationManagerFullScreenTest {
         sut.cancelAlarm()
 
         assertThat(sut.unansweredAlarmIntent()).isNull()
+    }
+
+    @Test
+    fun freshAndReopenedChannelsUseLocalizedNamesAndSeparateVibrationPatterns() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val first = sut()
+        first.postSilentAlarmNotification(42, "Normal", "Check", urgent = false)
+        first.postSilentAlarmNotification(43, "Urgent", "Check", urgent = true)
+        val normalId = AlarmNotificationManager.CHANNEL_SILENT
+        val urgentId = AlarmNotificationManager.CHANNEL_SILENT_URGENT
+        val normal = checkNotNull(manager.getNotificationChannel(normalId))
+        val urgent = checkNotNull(manager.getNotificationChannel(urgentId))
+        assertThat(normal.name.toString()).isEqualTo(context.getString(app.aaps.implementation.R.string.alarm_channel_silent))
+        assertThat(urgent.name.toString()).isEqualTo(context.getString(app.aaps.implementation.R.string.alarm_channel_silent_urgent))
+        assertThat(normal.shouldVibrate()).isTrue()
+        assertThat(urgent.shouldVibrate()).isTrue()
+        assertThat(normal.vibrationPattern).isEqualTo(longArrayOf(0, 100, 50, 100, 50))
+        assertThat(urgent.vibrationPattern).isEqualTo(longArrayOf(1000, 1000, 1000, 1000))
+        val count = manager.notificationChannels.size
+        sut().postFullScreenAlarm("Check BG", "AAPS", AlarmSound.ALARM)
+        val sound = checkNotNull(manager.getNotificationChannel(postedNotification().channelId))
+        assertThat(sound.name.toString()).isNotEqualTo(sound.id)
+        assertThat(sound.group).isEqualTo(AlarmNotificationManager.GROUP_ID)
+        assertThat(sound.vibrationPattern).isEqualTo(urgent.vibrationPattern)
+        assertThat(manager.notificationChannels).hasSize(count)
+        assertThat(manager.getNotificationChannel(normalId).vibrationPattern).isEqualTo(normal.vibrationPattern)
     }
 
     @Test

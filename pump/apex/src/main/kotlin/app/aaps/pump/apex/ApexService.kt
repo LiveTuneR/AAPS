@@ -8,9 +8,23 @@ import android.os.SystemClock
 import app.aaps.core.data.model.BS
 import app.aaps.core.data.model.TE
 import app.aaps.core.data.pump.defs.PumpType
+import app.aaps.core.interfaces.db.PersistenceLayer
+import app.aaps.pump.apex.refill.RefillFrame
+import app.aaps.pump.apex.refill.RefillSchedule
+import app.aaps.pump.apex.refill.RefillStatus
+import app.aaps.pump.apex.refill.importRefills
+import app.aaps.pump.apex.refill.readRefillJournal
+import app.aaps.pump.apex.shadow.Pulse
+import app.aaps.pump.apex.shadow.ShadowHistory
+import app.aaps.pump.apex.shadow.ShadowJournal
+import app.aaps.pump.apex.shadow.ShadowObserver
+import app.aaps.pump.apex.shadow.ShadowStatus
+import kotlinx.coroutines.CancellationException
+import org.joda.time.DateTimeZone
 import app.aaps.core.interfaces.configuration.Config
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
+import app.aaps.core.interfaces.notifications.AlarmSound
 import app.aaps.core.interfaces.notifications.NotificationId
 import app.aaps.core.interfaces.notifications.NotificationLevel
 import app.aaps.core.interfaces.notifications.NotificationManager
@@ -100,6 +114,8 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
     @Inject lateinit var rh: ResourceHelper
     @Inject lateinit var commandQueue: CommandQueue
     @Inject lateinit var pumpSync: PumpSync
+    @Inject lateinit var persistence: PersistenceLayer
+    @Inject lateinit var shadowProfiles: app.aaps.core.interfaces.profile.ProfileFunction
     @Inject lateinit var pump: ApexPump
     @Inject lateinit var config: Config
     @Inject lateinit var status: ApexDriverStatus
@@ -135,6 +151,11 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
     private var heartbeatJob: Job? = null
     private var unreachableJob: Job? = null
     private var diagnosticsWatchdogJob: Job? = null
+    private val readWatch = ApexReadWatch(
+        DIAGNOSTICS_READY_IDLE_MS,
+        { notificationManager.post(NotificationId.APEX_STALE_STATUS, rh.gs(R.string.apex_status_overdue)) },
+        { handle -> notificationManager.dismiss(handle) }
+    )
 
     private var lastBolusDateTime = DateTime(0)
     private var lastConnectedTimestamp = System.currentTimeMillis()
@@ -168,6 +189,13 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         }
 
         pump.serialNumber = apexDeviceInfo.serialNumber
+        resetShadow()
+        preferences.observe(ApexBooleanKey.ShadowV4).drop(1).collectResilient(serviceScope, aapsLogger, LTag.PUMP) {
+            resetShadow()
+        }
+        commDirector.linkState.collectResilient(serviceScope, aapsLogger, LTag.PUMP) {
+            if (it is ApexCommDirector.LinkState.Ready) considerRefills()
+        }
         preferences.observe(ApexStringKey.SerialNumber).drop(1).collectResilient(serviceScope, aapsLogger, LTag.PUMP) {
             onSerialChanged()
         }
@@ -202,10 +230,17 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         commDirector.setCallback(null)
         pump.isInitialized = false
         serviceScope.cancel()
+        readWatch.reset()
+        alarmCards.update(emptyList())
         super.onDestroy()
     }
 
     private fun onSerialChanged() {
+        resetShadow()
+        refillSchedule.reset()
+        pump.refillStatus.value = RefillStatus()
+        readWatch.reset()
+        alarmCards.update(emptyList())
         pump.serialNumber = apexDeviceInfo.serialNumber
         preferences.put(ApexStringKey.BluetoothAddress, "")
         disconnect()
@@ -213,6 +248,7 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
     }
 
     private fun onFwVerChanged() {
+        resetShadow()
         disconnect()
         startConnection()
     }
@@ -227,9 +263,11 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
             var lastSnapshotElapsed = 0L
             var lastArchiveElapsed = 0L
             while (isActive) {
+                commDirector.awaitWatchdogWork()
                 delay(DIAGNOSTICS_WATCHDOG_PERIOD_MS)
                 val now = SystemClock.elapsedRealtime()
                 val snapshot = commDirector.diagnosticSnapshot()
+                readWatch.check(snapshot, now)
                 if (now - lastSnapshotElapsed >= DIAGNOSTICS_SNAPSHOT_PERIOD_MS) {
                     lastSnapshotElapsed = now
                     trace.record("watchdog_snapshot", snapshot.generation, fields = snapshot.toFields())
@@ -1040,7 +1078,9 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
             }
         }
 
-        if (abs(DateTime.now().millis - pump.dateTime.millis) < 25000 && !force) {
+        val generation = linkState.generation
+        if (!force && readWatch.recent(generation, SystemClock.elapsedRealtime()) &&
+            abs(DateTime.now().millis - pump.dateTime.millis) < 25_000L) {
             aapsLogger.debug(LTag.PUMPCOMM, "Status is already fresh, skipping unnecessary update.")
             return true
         }
@@ -1053,26 +1093,25 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
              if (hasV2) rh.gs(R.string.action_getting_status_v, 1)
              else rh.gs(R.string.action_getting_status)
         )
-        val responseV1 = getValue(GetValue.Value.StatusV1)
-        if (!hasV2 || responseV1 == null) status.removeAction(ApexDriverStatus.Action.GettingStatus)
-
-        if (responseV1 == null) {
-            aapsLogger.error(LTag.PUMPCOMM, "[getStatus caller=$caller] V1 | Timed out while trying to communicate with the pump")
-            return false
-        }
-
-        if (hasV2) {
-            status.updateAction(ApexDriverStatus.Action.GettingStatus, rh.gs(R.string.action_getting_status_v, 2))
-            val responseV2 = getValue(GetValue.Value.StatusV2)
-            status.removeAction(ApexDriverStatus.Action.GettingStatus)
-
-            if (responseV2 == null) {
-                aapsLogger.error(LTag.PUMPCOMM, "[getStatus caller=$caller] V2 | Timed out while trying to communicate with the pump")
+        try {
+            val responseV1 = getValue(GetValue.Value.StatusV1)
+            if (responseV1?.any { it is StatusV1 } != true || linkState.generation != generation) {
+                aapsLogger.error(LTag.PUMPCOMM, "[getStatus caller=$caller] missing V1 status on the current link")
                 return false
             }
+            if (hasV2) {
+                status.updateAction(ApexDriverStatus.Action.GettingStatus, rh.gs(R.string.action_getting_status_v, 2))
+                val responseV2 = getValue(GetValue.Value.StatusV2)
+                if (responseV2?.any { it is StatusV2 } != true || linkState.generation != generation) {
+                    aapsLogger.error(LTag.PUMPCOMM, "[getStatus caller=$caller] missing V2 status on the current link")
+                    return false
+                }
+            }
+            readWatch.received(generation, SystemClock.elapsedRealtime())
+            return true
+        } finally {
+            status.removeAction(ApexDriverStatus.Action.GettingStatus)
         }
-
-        return true
     }
 
     suspend fun getBasalProfiles(caller: String): Map<Int, List<Double>>? {
@@ -1228,55 +1267,54 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         }
     }
 
-    private suspend fun onAlarmsChanged(update: ApexPump.StatusUpdate) {
-        val prev = update.previous?.alarms
-        // Alarm was dismissed
-        if (!prev.isNullOrEmpty() && update.current.alarms.isEmpty()) {
-            notificationManager.dismiss(NotificationId.PUMP_ERROR)
-            notificationManager.dismiss(NotificationId.PUMP_WARNING)
+    private val alarmCards = ApexAlarmCards(
+        post = { urgent, codes ->
+            notificationManager.post(
+                if (urgent) NotificationId.APEX_ACTIVE_ALARM else NotificationId.APEX_ACTIVE_WARNING,
+                rh.gs(R.string.alarm_label, codes.joinToString(", ") { alarmText(it) }),
+                if (urgent) NotificationLevel.URGENT else NotificationLevel.NORMAL,
+                validMinutes = 0,
+                sound = if (urgent) AlarmSound.ALARM else null
+            )
+        },
+        dismiss = { handle -> notificationManager.dismiss(handle) }
+    )
+
+    private fun alarmText(raw: Int): String {
+        val alarm = Alarm.entries.find { it.raw == raw }
+        return when (alarm) {
+            Alarm.NoDosage, Alarm.NoDelivery -> rh.gs(R.string.alarm_occlusion)
+            Alarm.NoReservoir -> rh.gs(R.string.alarm_reservoir_empty)
+            Alarm.DeadBattery -> rh.gs(R.string.alarm_battery_dead)
+            Alarm.LowBattery -> rh.gs(R.string.alarm_w_battery_low)
+            Alarm.LowReservoir -> rh.gs(R.string.alarm_w_reservoir_low)
+            Alarm.EncoderError, Alarm.FRAMError, Alarm.ClockError, Alarm.TimeError,
+            Alarm.TimeAnomalyError, Alarm.MotorAbnormal, Alarm.MotorPowerAbnormal,
+            Alarm.MotorError -> rh.gs(R.string.alarm_hardware_fault, alarm.name)
+            Alarm.CheckGlucose -> rh.gs(R.string.alarm_check_bg)
+            Alarm.TDDLimitTriggered -> rh.gs(R.string.apex_alarm_daily_limit)
+            // V4 describes code 3 as low insulin, older firmware tables call it a button error.
+            // Keep the original urgency and show the actual code where the tables disagree.
+            Alarm.ButtonError -> rh.gs(R.string.apex_alarm_check_pump, "0x%04X".format(raw))
+            null, Alarm.Unknown -> rh.gs(R.string.apex_alarm_number, "0x%04X".format(raw))
+            else -> rh.gs(R.string.alarm_unknown_error_name, alarm.name)
         }
+    }
 
-        // New alarms
-        if (prev.isNullOrEmpty() && update.current.alarms.isNotEmpty()) {
-            var anyUrgent = false
-
-            for (alarm in update.current.alarms) {
-                val name = when (alarm) {
-                    Alarm.NoDosage, Alarm.NoDelivery -> rh.gs(R.string.alarm_occlusion)
-                    Alarm.NoReservoir -> rh.gs(R.string.alarm_reservoir_empty)
-                    Alarm.DeadBattery -> rh.gs(R.string.alarm_battery_dead)
-                    Alarm.LowBattery -> rh.gs(R.string.alarm_w_battery_low)
-                    Alarm.LowReservoir -> rh.gs(R.string.alarm_w_reservoir_low)
-                    Alarm.EncoderError, Alarm.FRAMError, Alarm.ClockError, Alarm.TimeError,
-                    Alarm.TimeAnomalyError, Alarm.MotorAbnormal, Alarm.MotorPowerAbnormal,
-                    Alarm.MotorError -> rh.gs(R.string.alarm_hardware_fault, alarm.name)
-                    Alarm.Unknown -> rh.gs(R.string.alarm_unknown_error)
-                    Alarm.CheckGlucose -> rh.gs(R.string.alarm_check_bg)
-                    else -> rh.gs(R.string.alarm_unknown_error_name, alarm.name)
-                }
-                val isUrgent = when(alarm) {
-                    Alarm.LowBattery, Alarm.LowReservoir, Alarm.CheckGlucose -> false
-                    else -> true
-                }
-                if (isUrgent) anyUrgent = true
-
-                notificationManager.post(
-                    if (isUrgent) NotificationId.PUMP_ERROR else NotificationId.PUMP_WARNING,
-                    rh.gs(R.string.alarm_label, name),
-                    if (isUrgent) NotificationLevel.URGENT else NotificationLevel.NORMAL,
-                )
-                pumpSync.insertAnnouncement(
-                    error = rh.gs(R.string.alarm_label, name),
-                    pumpType = PumpType.APEX_TRUCARE_III,
-                    pumpSerial = apexDeviceInfo.serialNumber,
-                )
-            }
-
-            if (anyUrgent && pump.isBolusing) {
-                // Pump sends early heartbeat while bolusing if there's an error while bolusing.
-                aapsLogger.error(LTag.PUMP, "Bolus has failed!")
-                onBolusFailed()
-            }
+    private suspend fun onAlarmsChanged(update: ApexPump.StatusUpdate, codes: List<Int>) {
+        val added = alarmCards.update(codes)
+        for (code in added) {
+            pumpSync.insertAnnouncement(
+                error = rh.gs(R.string.alarm_label, alarmText(code)),
+                pumpType = PumpType.APEX_TRUCARE_III,
+                pumpSerial = apexDeviceInfo.serialNumber,
+            )
+        }
+        // Keep the existing transport uncertainty path independent of UI card replacement.
+        if (pump.isBolusing && update.previous?.alarms.isNullOrEmpty() &&
+            update.current.alarms.any { ApexAlarmCards.isUrgent(it.raw) }) {
+            aapsLogger.error(LTag.PUMP, "Bolus has failed!")
+            onBolusFailed()
         }
     }
 
@@ -1315,8 +1353,71 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         }
     }
 
+    private val refillSchedule = RefillSchedule()
+
+    private fun useRefillJournal() = preferences.get(ApexBooleanKey.LogInsulinChange) &&
+        preferences.get(ApexBooleanKey.RefillJournal) &&
+        pump.firmwareVersion?.let { it.protocolMajor == 4 && it.protocolMinor in 10..12 } == true
+
+    private fun considerRefills(): Job? {
+        val link = linkState as? ApexCommDirector.LinkState.Ready ?: return null
+        if (!useRefillJournal() || pump.isBolusing || bolusCoordinator.safetyGateActive ||
+            commandQueue.bolusInQueue() || commandQueue.size() > 0) return null
+        val serial = apexDeviceInfo.serialNumber
+        val protocol = pump.firmwareVersion?.protocolMinor ?: return null
+        val zone = DateTimeZone.getDefault()
+        val at = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        if (!readWatch.recent(link.generation, elapsed) || !refillSchedule.begin(serial, elapsed, at)) return null
+        return serviceScope.launch {
+            fun current() = linkState == link && apexDeviceInfo.serialNumber == serial &&
+                pump.firmwareVersion?.protocolMinor == protocol && useRefillJournal() &&
+                zone == DateTimeZone.getDefault() && !pump.isBolusing && !bolusCoordinator.safetyGateActive
+            fun retryLater() {
+                if (current()) pump.refillStatus.value = pump.refillStatus.value.copy(retry = true)
+            }
+            try {
+                if (!current() || commandQueue.bolusInQueue()) return@launch
+                val response = commDirector.request(GetValue.Value.RefillHistory)
+                if (!current()) return@launch
+                val records = response?.filterIsInstance<RefillFrame>()?.let {
+                    if (it.size != response.size) null else readRefillJournal(it, protocol, System.currentTimeMillis(), zone)
+                }
+                if (records == null) {
+                    retryLater()
+                    return@launch
+                }
+                val imported = importRefills(
+                    records, ::current, { persistence.getLastTherapyRecordUpToNow(it)?.timestamp }
+                ) { record ->
+                    pumpSync.insertTherapyEventIfNewWithTimestamp(
+                        timestamp = record.time, type = record.type,
+                        note = rh.gs(R.string.apex_refill_note, decodeDoseSteps(record.steps)),
+                        pumpType = PumpType.APEX_TRUCARE_III, pumpSerial = serial
+                    )
+                }
+                if (!current()) return@launch
+                val tubing = records.firstOrNull { it.type == TE.Type.INSULIN_CHANGE }?.time
+                val cannula = records.firstOrNull { it.type == TE.Type.CANNULA_CHANGE }?.time
+                pump.refillStatus.value = RefillStatus(at, tubing, cannula, skipped = !imported)
+                refillSchedule.complete(serial, at, tubing.takeIf { imported })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                aapsLogger.warn(LTag.PUMP, "Apex refill journal: ${e.javaClass.simpleName}")
+                retryLater()
+            }
+        }
+    }
+
     private suspend fun onReservoirChanged(update: ApexPump.StatusUpdate) {
         val cur = update.current
+        if (useRefillJournal()) {
+            refillSchedule.observe(apexDeviceInfo.serialNumber, cur.reservoirLevel, SystemClock.elapsedRealtime())
+            return
+        }
+        refillSchedule.reset()
+        if (preferences.get(ApexBooleanKey.RefillJournal)) return
         update.previous?.let { old ->
             // Reservoir level became higher - insulin was changed.
             if (cur.reservoirLevel - 2 > old.reservoirLevel && preferences.get(ApexBooleanKey.LogInsulinChange)) {
@@ -1349,11 +1450,13 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         val update = pump.updateFromV1(status)
         aapsLogger.debug(LTag.PUMPCOMM, "Got V1 | Status updates: ${update.changes.joinToString(", ") { it.name }}")
 
-        preferences.put(ApexDoubleKey.MaxBasal, update.current.maxBasal)
-        preferences.put(ApexDoubleKey.MaxBolus, update.current.maxBolus)
+        if (preferences.getIfExists(ApexDoubleKey.MaxBasal) != update.current.maxBasal)
+            preferences.put(ApexDoubleKey.MaxBasal, update.current.maxBasal)
+        if (preferences.getIfExists(ApexDoubleKey.MaxBolus) != update.current.maxBolus)
+            preferences.put(ApexDoubleKey.MaxBolus, update.current.maxBolus)
         apexPumpPlugin.updatePumpDescription()
 
-        onAlarmsChanged(update)
+        onAlarmsChanged(update, status.alarmCodes)
         onBasalChanged(update)
         onReservoirChanged(update)
         onSystemStateChanged(status)
@@ -1371,7 +1474,9 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         val update = pump.updateFromV2(status)
         aapsLogger.debug(LTag.PUMPCOMM, "Got V2 | Status updates: ${update.changes.joinToString(", ") { it.name }}")
 
-        preferences.put(ApexStringKey.AlarmSoundLength, status.alarmLength!!.name)
+        val alarmLength = status.alarmLength!!.name
+        if (preferences.get(ApexStringKey.AlarmSoundLength) != alarmLength)
+            preferences.put(ApexStringKey.AlarmSoundLength, alarmLength)
 
         onSettingsChanged(update)
         onBatteryChanged(update)
@@ -1379,7 +1484,53 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         rxBus.send(EventApexPumpDataChanged())
     }
 
+    @Volatile private var shadow = ShadowObserver()
+    private val shadowHistory by lazy { ShadowHistory(persistence, shadowProfiles) }
+
+    private fun resetShadow() {
+        shadow = ShadowObserver()
+        pump.shadowStatus.value = ShadowStatus()
+    }
+
+    private fun considerShadow(at: Long, elapsed: Long, generation: Long, refill: Job?) {
+        if (!preferences.get(ApexBooleanKey.ShadowV4)) return
+        val observer = shadow
+        val serial = apexDeviceInfo.serialNumber.takeIf { it.isNotBlank() } ?: return
+        val version = pump.firmwareVersion ?: return
+        val v1 = pump.lastV1 ?: return
+        val zone = DateTimeZone.getDefault()
+        serviceScope.launch {
+            try {
+                refill?.join()
+                fun current() = observer === shadow && serviceScope.isActive && preferences.get(ApexBooleanKey.ShadowV4) &&
+                    linkState.let { it is ApexCommDirector.LinkState.Ready && it.generation == generation } &&
+                    pump.firmwareVersion === version && pump.serialNumber == serial && apexDeviceInfo.serialNumber == serial &&
+                    DateTimeZone.getDefault() == zone
+                fun idle() = pump.lastV1 === v1 && !pump.isBolusing && !bolusCoordinator.safetyGateActive &&
+                    readWatch.recent(generation, SystemClock.elapsedRealtime()) && !commandQueue.bolusInQueue() && commandQueue.size() == 0
+                val pulse = Pulse(at, elapsed, generation, version.protocolMinor, zone, v1.dateTime.millis,
+                    v1.totalDailyDose and 0xffff, pump.isSuspended)
+                val supported = selectedFirmwareVersion() == FirmwareVersion.AUTO &&
+                    ApexCompatibility.isKnownLegacyVersion(version) && version.protocolMinor in 11..12
+                observer.observe(
+                    pulse, supported, ::current, ::idle,
+                    request = { commDirector.shadowDays { current() && idle() } },
+                    read = { start, end -> shadowHistory.read(serial, start, end) },
+                    save = { row -> observer.journal(noBackupFilesDir, serial).append(row) },
+                    show = { pump.shadowStatus.value = it }
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                aapsLogger.warn(LTag.PUMP, "Apex V4 observer ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
     private suspend fun onHeartbeat() {
+        val at = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val generation = linkState.generation
         aapsLogger.debug(LTag.PUMPCOMM, "Got heartbeat")
         if (connectionStatus == ApexBLE.Status.DISCONNECTED) {
             aapsLogger.error(LTag.PUMPCOMM, "BUG: Got heartbeat but pump is disconnected!")
@@ -1390,8 +1541,10 @@ class ApexService: MetroService(), ApexCommDirector.Callback {
         if (!getStatus("HeartbeatHandler")) return status.removeAction(ApexDriverStatus.Action.Heartbeat)
         if (!getBoluses("HeartbeatHandler")) return status.removeAction(ApexDriverStatus.Action.Heartbeat)
         status.removeAction(ApexDriverStatus.Action.Heartbeat)
+        val refill = considerRefills()
 
         status.updateConnectionState(ApexDriverStatus.ConnectionState.Connected)
+        considerShadow(at, elapsed, generation, refill)
     }
 
     private fun onVersion(version: Version) {

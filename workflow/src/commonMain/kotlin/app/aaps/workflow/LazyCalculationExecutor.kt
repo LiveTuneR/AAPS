@@ -47,7 +47,8 @@ class LazyCalculationExecutor(
         CoroutineCalculationExecutor(scope, aapsLogger, fabricPrivacy, prepare(), post(), wakeLock)
     }
 
-    override suspend fun start(job: String, generation: Long, runPost: Boolean) = delegate.start(job, generation, runPost)
+    override suspend fun start(job: String, generation: Long, runPost: Boolean, onFinished: () -> Unit) =
+        delegate.start(job, generation, runPost, onFinished)
 
     override suspend fun startPostOnly(job: String, generation: Long) = delegate.startPostOnly(job, generation)
 
@@ -56,6 +57,8 @@ class LazyCalculationExecutor(
     override suspend fun waitForPrepare(job: String, reason: String) = delegate.waitForPrepare(job, reason)
 
     override suspend fun awaitIdle(job: String, timeout: Duration): Boolean = delegate.awaitIdle(job, timeout)
+
+    override suspend fun awaitAllIdle(timeout: Duration): Boolean = delegate.awaitAllIdle(timeout)
 
     // Answered here, not by the delegate: a BG can ask for this before the first run, and building the
     // delegate looks up the runners, which is what this class defers.

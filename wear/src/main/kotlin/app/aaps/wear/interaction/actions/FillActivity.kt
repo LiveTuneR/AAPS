@@ -1,6 +1,5 @@
 package app.aaps.wear.interaction.actions
 
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -15,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,7 +29,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.wear.activity.ConfirmationActivity
 import androidx.wear.compose.foundation.pager.HorizontalPager
 import androidx.wear.compose.foundation.pager.rememberPagerState
 import androidx.wear.compose.material3.HorizontalPageIndicator
@@ -43,11 +42,10 @@ import app.aaps.core.interfaces.rx.weardata.EventData.ActionFillPreCheck
 import app.aaps.core.keys.DoubleKey
 import app.aaps.core.keys.interfaces.Preferences
 import app.aaps.wear.R
-import app.aaps.wear.di.WearMetroActivity
 import dev.zacsweers.metro.Inject
 import kotlin.math.roundToInt
 
-class FillActivity : WearMetroActivity() {
+class FillActivity : RequestDialogActivity() {
 
     @Inject lateinit var rxBus: RxBus
     @Inject lateinit var preferences: Preferences
@@ -61,7 +59,7 @@ class FillActivity : WearMetroActivity() {
 
         setContent {
             MaterialTheme {
-                var insulin by remember { mutableStateOf(0.0) }
+                var insulin by remember { mutableDoubleStateOf(0.0) }
                 val pagerState = rememberPagerState(pageCount = { 2 })
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -97,13 +95,7 @@ class FillActivity : WearMetroActivity() {
 
     private fun confirmFill(insulin: Double) {
         rxBus.send(EventWearToMobile(ActionFillPreCheck(insulin)))
-        startActivity(
-            Intent(this, ConfirmationActivity::class.java).apply {
-                putExtra(ConfirmationActivity.EXTRA_ANIMATION_TYPE, ConfirmationActivity.SUCCESS_ANIMATION)
-                putExtra(ConfirmationActivity.EXTRA_MESSAGE, getString(R.string.action_fill_confirmation))
-            }
-        )
-        finish()
+        waitForAnswer()
     }
 }
 
@@ -141,7 +133,7 @@ private fun FillConfirmScreen(insulin: Double, onConfirm: () -> Unit) {
             Icon(
                 painter = painterResource(R.drawable.ic_confirm),
                 contentDescription = stringResource(R.string.confirm),
-                tint = ConfirmGreen,
+                tint = confirmTint(confirmationSent),
                 modifier = Modifier.fillMaxSize()
             )
         }

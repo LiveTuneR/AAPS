@@ -9,6 +9,9 @@ import app.aaps.plugins.smoothing.AvgSmoothingPlugin
 import app.aaps.plugins.smoothing.ExponentialSmoothingPlugin
 import app.aaps.plugins.smoothing.NoSmoothingPlugin
 import app.aaps.plugins.smoothing.UnscentedKalmanFilterPlugin
+import app.aaps.plugins.source.AidexPlugin
+import app.aaps.plugins.source.aidexble.AiDexDirectPlugin
+import app.aaps.plugins.source.sibionics.SibionicsPlugin
 import com.google.common.truth.Truth.assertThat
 import com.google.common.truth.Truth.assertWithMessage
 import org.junit.jupiter.api.Test
@@ -37,7 +40,7 @@ class ContributedPluginsTest {
             // sensitivity
             100, 110, 120,
             200, 210, 220, 230, 240,
-            400, 410, 420, 430, 440, 450, 460, 470, 480, 490, 500, 510, 520, 530, 540, 550,
+            400, 410, 420, 430, 440, 450, 460, 470, 480, 490, 500, 510, 520, 530, 540, 550, 560, 570,
             // sync - the every-build part of the 300 block. SmsCommunicator 300 and Tidepool 320 are
             // @NotNSClient; 340 (OpenHumans) comes from its own graph extension.
             310, 330, 350, 360, 370,
@@ -54,6 +57,17 @@ class ContributedPluginsTest {
     // The pump bucket is asserted by `PumpDriverBucketTest`, in `src/testFull`. It cannot be checked
     // here: this source set is compiled for every flavour, and a follower build has no pump module on
     // the classpath at all, so the bucket is legitimately empty and the assertion could only fail.
+
+    @Test
+    fun `MicroTech relay and both direct CGM drivers keep separate registrations`() {
+        val root = testRoot()
+        val sources = root.contributedPlugins
+        assertThat(sources[450]).isInstanceOf(AidexPlugin::class.java)
+        assertThat(sources[560]).isInstanceOf(SibionicsPlugin::class.java)
+        assertThat(sources[570]).isInstanceOf(AiDexDirectPlugin::class.java)
+        for (key in listOf(450, 560, 570))
+            assertThat(root.contributedPlugins.getValue(key)).isSameInstanceAs(sources.getValue(key))
+    }
 
     @Test
     fun `the three sync plugins are built by Metro, once each`() {

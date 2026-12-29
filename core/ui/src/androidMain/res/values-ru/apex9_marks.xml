@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="apex9_marks_order">Нижняя отметка должна быть меньше верхней и отличаться от неё после округления.</string>
+</resources>

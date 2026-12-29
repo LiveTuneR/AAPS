@@ -107,6 +107,40 @@ class IobCobCalculatorPluginCacheTest {
         verifyCalculations(3)
     }
 
+    @Test fun rejectedSensitivityDoesNotReachApsAndDoesNotEraseCurrentCarbs() = runBlocking {
+        val store = sut.ads as app.aaps.plugins.main.iob.iobCobCalculator.data.AutosensDataStoreObject
+        val latest = mock<app.aaps.core.interfaces.aps.AutosensData>()
+        whenever(latest.time).thenReturn(now - 1000)
+        whenever(latest.cob).thenReturn(12.0)
+        whenever(latest.autosensResult).thenReturn(app.aaps.core.interfaces.aps.AutosensResult(invalidInput = true))
+        store.storedLastAutosensResult = latest
+        val sensitivity = mock<app.aaps.core.interfaces.aps.Sensitivity>()
+        whenever(activePlugin.activeSensitivity).thenReturn(sensitivity)
+        whenever(sensitivity.maxAbsorptionHours()).thenReturn(6.0)
+        whenever(persistenceLayer.getCarbsFromTimeToTimeExpanded(any(), any(), any())).thenReturn(emptyList())
+        assertThat(sut.getLastAutosensDataWithWaitForCalculationFinish("OpenAPSPlugin")).isNull()
+        val meal = sut.getMealDataWithWaitingForCalculationFinish()
+        assertThat(meal.mealCOB).isEqualTo(12.0)
+        assertThat(meal.cobRowAt).isEqualTo(now - 1000)
+        whenever(latest.autosensResult).thenReturn(app.aaps.core.interfaces.aps.AutosensResult())
+        assertThat(sut.getLastAutosensDataWithWaitForCalculationFinish("OpenAPSPlugin")).isSameInstanceAs(latest)
+    }
+
+    @Test fun databaseEraseDropsAutosensFallbackAndCachedInsulin() {
+        val old = sut.ads as app.aaps.plugins.main.iob.iobCobCalculator.data.AutosensDataStoreObject
+        val previous = mock<app.aaps.core.interfaces.aps.AutosensData>()
+        whenever(previous.time).thenReturn(now - 1000)
+        old.storedLastAutosensResult = previous
+        val logger = AAPSLoggerTest()
+        assertThat(old.getLastAutosensData("before", logger, dateUtil)).isSameInstanceAs(previous)
+        calculateAt(now - hour)
+        sut.forgetClearedDatabase()
+        assertThat(sut.ads.getLastAutosensData("after", logger, dateUtil)).isNull()
+        assertThat(sut.ads.getBucketedDataTableCopy()).isNull()
+        calculateAt(now - hour)
+        verifyCalculations(2)
+    }
+
     @Test
     fun `clearCache still drops everything`() {
         calculateAt(now - hour)

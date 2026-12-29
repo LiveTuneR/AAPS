@@ -20,6 +20,10 @@ class SensitivityOref1PluginTest : SensitivityTestBase() {
 
     private lateinit var sut: SensitivityOref1Plugin
 
+    @Test fun invalidDivisorsCannotProduceASensitivityReading() = checkInvalidDivisors(sut)
+
+    @Test fun readsTheLockedHistoryPropertyOncePerPass() = checkHistoryAccess(sut)
+
     @BeforeEach fun prepare() {
         sut = SensitivityOref1Plugin(aapsLogger, generatedTextResolver("sensitivity" to SensitivityStringsValues::textOf), preferences, dateUtil, mock())
     }
@@ -30,6 +34,50 @@ class SensitivityOref1PluginTest : SensitivityTestBase() {
         siteChanges: List<TE> = emptyList(),
         profileSwitches: List<PS> = emptyList()
     ) = sut.detectSensitivity(ads, fromTime, toTime, profile, siteChanges, profileSwitches)
+
+    @Test
+    fun minuteRowsReportTheTwoMediansWithoutChangingTheUpstreamResult() {
+        val rows = (0..96).map { age ->
+            FakeAutosensData(time = toTime - age * 60_000L, deviation = (48 - age) / 100.0)
+        }
+        rows.first().extraDeviation.add(0.0)
+        val result = detect(autosensDataStore(rows))
+        val review = checkNotNull(result.windowReview)
+        val eight = checkNotNull(review.eightHours)
+        assertThat(review.rows).isEqualTo(97)
+        assertThat(review.irregularIntervals).isEqualTo(96)
+        assertThat(review.day).isNull()
+        assertThat(eight.count).isEqualTo(97)
+        assertThat(eight.capacity).isEqualTo(96)
+        assertThat(eight.previousMedian).isWithin(1e-8).of(0.005)
+        assertThat(eight.boundedMedian).isWithin(1e-8).of(0.01)
+        assertThat(result.copy()).isEqualTo(result)
+        assertThat(result.copy().windowReview).isNull()
+    }
+
+    @Test
+    fun aShadowWindowDropsTheOldestValueAndNotTheSmallestValue() {
+        val rows = (0..288).map { age ->
+            FakeAutosensData(time = toTime - age * 60_000L, deviation = 1.0 + age / 1000.0)
+        }
+        rows.first().extraDeviation.add(0.0)
+        val review = checkNotNull(detect(autosensDataStore(rows)).windowReview)
+        val day = checkNotNull(review.day)
+        assertThat(day.count).isEqualTo(289)
+        assertThat(day.capacity).isEqualTo(288)
+        assertThat(day.boundedMedian).isLessThan(day.previousMedian)
+        assertThat(review.eightHours?.count).isEqualTo(97)
+    }
+
+    @Test
+    fun outsideRowsDoNotCreateAMedianComparisonFromPadding() {
+        val rows = constantSeries(96, 0.1) +
+            FakeAutosensData(time = fromTime - 300_000L, deviation = 15.0) +
+            FakeAutosensData(time = toTime + 60_000L, deviation = 23.0)
+        val clean = detect(autosensDataStore(rows))
+        assertThat(clean.windowReview).isNull()
+        assertThat(clean).isEqualTo(detect(autosensDataStore(rows.take(96))))
+    }
 
     @Test
     fun isMinCarbsAbsorptionDynamic() {

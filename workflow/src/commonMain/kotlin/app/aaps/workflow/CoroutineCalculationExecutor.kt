@@ -58,6 +58,9 @@ class CoroutineCalculationExecutor(
     /** The run holding each job name, and the prepare half of it, which callers can wait for. */
     private val runs = mutableMapOf<String, Job>()
     private val prepareRuns = mutableMapOf<String, Job>()
+    // A replacement or stop removes both jobs from the maps before cancellation completes.
+    // A manual reset must wait for these as well, even after stop's own timeout.
+    private val retiring = mutableSetOf<Job>()
 
     /**
      * The "you have been replaced" flag handed to one run.
@@ -98,7 +101,7 @@ class CoroutineCalculationExecutor(
      * N+1, found its generation stale, and that BG got no loop run. WorkManager kept the call order,
      * so Android never had this before it moved onto this executor.
      */
-    override suspend fun start(job: String, generation: Long, runPost: Boolean) {
+    override suspend fun start(job: String, generation: Long, runPost: Boolean, onFinished: () -> Unit) {
         mutex.withLock {
             dropRun(job)
             val stopped = claim(job)
@@ -117,7 +120,7 @@ class CoroutineCalculationExecutor(
                     aapsLogger.debug(LTag.WORKER, "Calculation $job: prepare phase ended with $outcome, post phase not run")
             }
             runs[job] = run
-            releaseWhenAllDone(awake, prepareJob, run)
+            releaseWhenAllDone(awake, prepareJob, run, onFinished = onFinished)
         }
     }
 
@@ -144,8 +147,7 @@ class CoroutineCalculationExecutor(
         val running = mutex.withLock {
             // The token goes first: a run that is mid-phase must see itself as stopped even while
             // its job is still winding down.
-            tokens.remove(job)?.stopped = true
-            listOfNotNull(prepareRuns.remove(job), runs.remove(job))
+            retire(job)
         }
         if (running.isEmpty()) return
         running.forEach { it.cancel() }
@@ -190,6 +192,15 @@ class CoroutineCalculationExecutor(
         } != null
     }
 
+    override suspend fun awaitAllIdle(timeout: Duration): Boolean = withTimeoutOrNull(timeout) {
+        val pending = mutex.withLock {
+            retiring.removeAll { it.isCompleted }
+            prepareRuns.values + runs.values + retiring
+        }
+        pending.joinAll()
+        true
+    } ?: false
+
     /**
      * Runs one phase and turns a throw into a [WorkOutcome.Failure].
      *
@@ -227,11 +238,19 @@ class CoroutineCalculationExecutor(
      * enters its body, but it still completes.
      */
     @OptIn(ExperimentalAtomicApi::class)
-    private fun releaseWhenAllDone(awake: CalculationWakeLock.Held?, vararg jobs: Job) {
-        if (awake == null) return
+    private fun releaseWhenAllDone(awake: CalculationWakeLock.Held?, vararg jobs: Job, onFinished: (() -> Unit)? = null) {
+        if (awake == null && onFinished == null) return
         val running = AtomicInt(jobs.size)
         jobs.forEach { job ->
-            job.invokeOnCompletion { if (running.addAndFetch(-1) == 0) awake.release() }
+            job.invokeOnCompletion {
+                if (running.addAndFetch(-1) == 0) {
+                    try {
+                        awake?.release()
+                    } finally {
+                        onFinished?.invoke()
+                    }
+                }
+            }
         }
     }
 
@@ -251,10 +270,16 @@ class CoroutineCalculationExecutor(
      * The token is flagged as well as the jobs cancelled, because cancelling is cooperative: the
      * outgoing run keeps going until its next check, and the flag is what that check reads.
      */
-    private fun dropRun(job: String) {
+    private fun retire(job: String): List<Job> {
         tokens.remove(job)?.stopped = true
-        prepareRuns.remove(job)?.cancel()
-        runs.remove(job)?.cancel()
+        retiring.removeAll { it.isCompleted }
+        val previous = listOfNotNull(prepareRuns.remove(job), runs.remove(job))
+        previous.filterNotTo(retiring) { it.isCompleted }
+        return previous
+    }
+
+    private fun dropRun(job: String) {
+        retire(job).forEach { it.cancel() }
     }
 
     companion object {

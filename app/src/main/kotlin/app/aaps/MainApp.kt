@@ -1,5 +1,6 @@
 package app.aaps
 
+import android.app.ActivityManager
 import android.app.Application
 import android.app.LocaleManager
 import android.bluetooth.BluetoothDevice
@@ -56,7 +57,9 @@ import app.aaps.implementation.receivers.ChargingStateReceiver
 import app.aaps.implementation.receivers.KeepAliveWorker
 import app.aaps.implementation.receivers.NetworkChangeReceiver
 import app.aaps.implementation.receivers.TimeDateOrTZChangeReceiver
+import app.aaps.core.interfaces.telemetry.LegacyApexRecords
 import app.aaps.settingsstore.AndroidStorage
+import app.aaps.settingsstore.SaveFailureWarning
 import app.aaps.settingsstore.IdleWorkerFactory
 import app.aaps.settingsstore.SettingsUnreadableNotification
 import app.aaps.utils.configureLeakCanary
@@ -95,7 +98,10 @@ import android.content.res.Configuration as ResourcesConfiguration
 import app.aaps.core.interfaces.R as InterfacesR
 import app.aaps.core.ui.R as CoreUiR
 
-class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
+class MainApp : Application(), TherapyTelemetryOwner, LegacyApexRecords, MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
+
+    override fun legacyApexAttempt() = AndroidStorage.legacyApexAttempt(this)
+    override fun legacyActivityReceipts() = AndroidStorage.legacyActivityReceipts(this)
 
     companion object {
 
@@ -239,7 +245,7 @@ class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, Metro
         // Here should be everything injected
         aapsLogger.debug("onCreate")
         storage.notes.forEach { aapsLogger.info(LTag.CORE, it) }
-        AndroidStorage.onSaveFailure = { aapsLogger.error(LTag.CORE, "Settings could not be saved, the next change tries again: ${it.message}") }
+        AndroidStorage.onSaveFailure = SaveFailureWarning(aapsLogger, notificationManager) { AndroidStorage.saveFailingSince }::onSaveFailure
         // Left by an earlier start whose settings could not be opened.
         SettingsUnreadableNotification.cancel(this)
         ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleListener)
@@ -376,10 +382,20 @@ class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, Metro
             // VACUUM rebuilds the whole DB into a temporary copy, so it needs roughly the DB size
             // again in free space. Skip (and retry next launch) if there isn't enough, to avoid a
             // SQLITE_FULL failure mid-rebuild.
-            if (info.availableBytes in 0 until info.dbSizeBytes * 2) {
+            if (info.availableBytes >= 0L && info.dbSizeBytes > info.availableBytes / 2) {
                 val freeMb = info.availableBytes / 1_048_576
                 aapsLogger.warn(LTag.CORE, "Skipping startup VACUUM: free $freeMb MB < 2x DB $dbMb MB")
                 fabricPrivacy.logCustom("db_vacuum_skip_space", mapOf("db_mb" to dbMb, "free_mb" to freeMb))
+                return
+            }
+            // The bundled SQLite may keep the temporary copy in native memory. A Java heap limit
+            // is not a measure of available system RAM. Defer this optional startup work when it
+            // would consume the memory Android reserves to keep other services alive.
+            val memory = ActivityManager.MemoryInfo()
+            val manager = getSystemService(ActivityManager::class.java) ?: return
+            manager.getMemoryInfo(memory)
+            if (!startupVacuumFits(info.dbSizeBytes, memory.availMem, memory.threshold, memory.lowMemory)) {
+                aapsLogger.warn(LTag.CORE, "Deferring startup VACUUM, insufficient free memory for DB of $dbMb MB")
                 return
             }
             // Commit the marker synchronously BEFORE running: a plain put() uses apply() and may not
@@ -525,6 +541,9 @@ class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, Metro
         refreshWidget = Runnable {
             handler.postDelayed(refreshWidget, 60000)
             widgetUpdater.update("ScheduleEveryMin")
+            if (Build.VERSION.SDK_INT >= 28) {
+                app.aaps.ui.compose.overview.BackgroundActivity.tick(this@MainApp, scope, preferences)
+            }
         }
         handler.postDelayed(refreshWidget, 5000)
         setUserStats()
@@ -533,6 +552,7 @@ class MainApp : Application(), TherapyTelemetryOwner, MetroMemberInjector, Metro
         config.initCompleted()
         try {
             metroGraphs.therapyTelemetryCollector.start()
+            app.aaps.ui.compose.overview.WatchActivityJournal.start(scope, therapyTelemetry)
         } catch (e: Exception) {
             aapsLogger.error(LTag.CORE, "Telemetry unavailable: " + e.javaClass.simpleName)
         }
