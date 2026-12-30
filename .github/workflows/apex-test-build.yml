@@ -2,7 +2,7 @@ name: Apex 9 manual build
 
 on:
   push:
-    branches: [codex/apex9-release-402-2011]
+    branches: [codex/apex9-monitoring-2012]
   workflow_dispatch:
   workflow_call:
     inputs:

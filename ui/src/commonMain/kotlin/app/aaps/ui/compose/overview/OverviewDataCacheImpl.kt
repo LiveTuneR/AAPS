@@ -9,6 +9,10 @@ import app.aaps.core.data.model.EB
 import app.aaps.core.data.model.EPS
 import app.aaps.core.data.model.PS
 import app.aaps.core.data.model.GV
+import app.aaps.core.data.model.TrendArrow
+import app.aaps.core.interfaces.overview.graph.MinuteGlucose
+import app.aaps.core.interfaces.overview.graph.SensorReadout
+import app.aaps.core.ui.extensions.directionToDescription
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.data.model.HR
 import app.aaps.core.data.model.RM
@@ -235,6 +239,7 @@ class OverviewDataCacheImpl(
     // crosses 9 min old. Cancelled and re-armed by each updateBgInfoFromDatabase() call,
     // so a fresh BG arriving before staleness simply restarts the timer.
     private var staleBgTransitionJob: Job? = null
+    private val bgReadMutex = Mutex()
 
     // Overview chip flows
     private val _tempTargetFlow = MutableStateFlow<TempTargetDisplayData?>(null)
@@ -618,17 +623,19 @@ class OverviewDataCacheImpl(
     // BgInfo computation
     // =========================================================================
 
-    private suspend fun updateBgInfoFromDatabase() {
-        // Cancel any pending stale-transition timer; we'll re-arm at the bottom if needed.
+    private suspend fun updateBgInfoFromDatabase(): Unit = bgReadMutex.withLock {
+        // A database callback can arrive before the recalculated grid. Serialise the reads so an
+        // earlier refresh cannot overwrite the next minute. Do not read a second value for other CGMs.
+        val lastBg = iobCobCalculator.ads.bucketedData?.firstOrNull()
+        val stored = MinuteGlucose.read(lastBg) { persistenceLayer.getLastGlucoseValue() }
+        val minute = MinuteGlucose.select(lastBg, stored, dateUtil.now())
+        val lastGv = minute?.let { InMemoryGlucoseValue.fromGv(it) } ?: lastBg
+            ?: MinuteGlucose.startupFallback(stored)?.let { InMemoryGlucoseValue.fromGv(it) }
         staleBgTransitionJob?.cancel()
         staleBgTransitionJob = null
-
-        // Use bucketed (smoothed) data like legacy, with raw DB fallback
-        val lastBg = iobCobCalculator.ads.bucketedData?.firstOrNull()
-        val lastGv = lastBg ?: persistenceLayer.getLastGlucoseValue()?.let { InMemoryGlucoseValue.fromGv(it) }
         if (lastGv == null) {
             _bgInfoFlow.value = null
-            return
+            return@withLock
         }
 
         val bgMgdl = lastGv.recalculated
@@ -643,9 +650,12 @@ class OverviewDataCacheImpl(
         }
 
         val isOutdated = lastGv.timestamp < dateUtil.now() - T.mins(Constants.OLD_BG_MINUTES).msecs()
-        val trendArrow = trendCalculator.getTrendArrow(iobCobCalculator.ads)
-        val trendDescription = trendCalculator.getTrendDescription(iobCobCalculator.ads)
-        val glucoseStatus = glucoseStatusProvider.glucoseStatusData
+        val trendArrow = if (minute != null) minute.trendArrow.takeUnless { it == TrendArrow.NONE }
+                         else trendCalculator.getTrendArrow(iobCobCalculator.ads)
+        val trendDescription = if (minute != null) rh.gs(trendArrow.directionToDescription())
+                               else trendCalculator.getTrendDescription(iobCobCalculator.ads)
+        // Never attach an old grid delta to a newer, possibly falling sensor sample.
+        val glucoseStatus = if (minute == null) glucoseStatusProvider.glucoseStatusData else null
 
         _bgInfoFlow.value = BgInfoData(
             bgValue = valueInUnits,
@@ -660,7 +670,8 @@ class OverviewDataCacheImpl(
             shortAvgDelta = glucoseStatus?.let { profileUtil.fromMgdlToUnits(it.shortAvgDelta) },
             shortAvgDeltaText = glucoseStatus?.let { profileUtil.fromMgdlToSignedStringInUnits(it.shortAvgDelta) },
             longAvgDelta = glucoseStatus?.let { profileUtil.fromMgdlToUnits(it.longAvgDelta) },
-            longAvgDeltaText = glucoseStatus?.let { profileUtil.fromMgdlToSignedStringInUnits(it.longAvgDelta) }
+            longAvgDeltaText = glucoseStatus?.let { profileUtil.fromMgdlToSignedStringInUnits(it.longAvgDelta) },
+            sensor = minute?.let { SensorReadout(it.timestamp, lastBg?.timestamp, lastBg?.let { grid -> profileUtil.fromMgdlToStringInUnits(grid.recalculated) }) }
         )
 
         // Arm the one-shot timer so isOutdated flips to true the moment this BG turns 9 min old.

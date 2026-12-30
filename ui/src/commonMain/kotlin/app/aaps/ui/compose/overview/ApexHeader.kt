@@ -154,6 +154,17 @@ internal fun ApexHeader(
         if (onMenu != null) CompactMenuButton(onMenu, Modifier.align(Alignment.TopStart))
     }
 
+    bg.bgInfo?.sensor?.let { sensor ->
+        val clock = LocalDateUtil.current
+        val sample = clock.timeString(sensor.sampleAt)
+        val grid = sensor.gridAt
+        val text = if (grid != null && sensor.gridText != null)
+            stringResource(UiStrings.apex9_sensor_grid, sample, sensor.gridText.orEmpty(), units, clock.timeString(grid))
+        else stringResource(UiStrings.apex9_sensor_wait, sample)
+        Text(text, Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp).testTag("apex-cgm-grid"),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+    }
+
     ApexCarbNotices(cob)
 
     val detail = selected ?: return
@@ -181,6 +192,7 @@ internal fun ApexHeader(
                             else if (reading.headerStale(now)) Text(stringResource(UiStrings.apex8_old_reading), color = MaterialTheme.colorScheme.error)
                             Text(reading.bgText + " " + units + " · " + date.dateAndTimeString(reading.timestamp))
                             Text(reading.trendDescription + " " + reading.deltaText.orEmpty())
+                            if (reading.sensor != null) Text(stringResource(UiStrings.apex9_sensor_note))
                             HeaderLine(stringResource(UiStrings.apex8_header_short_delta), reading.shortAvgDeltaText ?: unknown)
                             HeaderLine(stringResource(UiStrings.apex8_header_long_delta), reading.longAvgDeltaText ?: unknown)
                         }
@@ -348,7 +360,7 @@ private fun HeaderGlucose(state: BgInfoUiState, diameter: Dp, progress: Int, onC
                 Row(Modifier.padding(vertical = 2.dp).background(ink.copy(alpha = 0.10f), RoundedCornerShape(12.dp)).padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     reading.trendArrow?.let { Icon(it.directionToIcon(), null, Modifier.size(18.dp)) }
-                    Text(reading.deltaText ?: "—", color = palette.text, style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr))
+                    Text(if (reading.sensor != null) "CGM" else reading.deltaText ?: "—", color = palette.text, style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Ltr))
                 }
                 BasicText(
                     age, Modifier.fillMaxWidth(0.64f), maxLines = 1,

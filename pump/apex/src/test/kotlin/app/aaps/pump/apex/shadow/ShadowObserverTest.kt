@@ -25,6 +25,22 @@ class ShadowObserverTest {
     private var totals = ShadowStatus()
     private var history: LocalReading = LocalReading.Units(.04, .01, 0.0, 1.0)
 
+    @Test fun combinedExportReadsOnlyTheSelectedDaysAndPump(@TempDir root: File) = runTest {
+        val journal = ShadowJournal(root, "first")
+        val other = ShadowJournal(root, "second")
+        take(0, save = journal::append)
+        take(10, save = journal::append)
+        val end = t + 11 * MINUTE_MS
+        assertThat(other.snapshot(t, end)).isNull()
+        val all = journal.snapshot(t, end)!!
+        assertThat(all.trimEnd().lines()).hasSize(3)
+        assertThat(all).doesNotContain("first")
+        val recent = journal.snapshot(t + MINUTE_MS, end)!!
+        assertThat(recent.trimEnd().lines()).hasSize(2)
+        assertThat(recent).doesNotContain("BASELINE")
+        assertThat(journal.snapshot(t, t + 900)).isNull()
+    }
+
     private fun pulse(min: Int, steps: Steps = start): Pulse {
         val ms = min * MINUTE_MS
         return Pulse(t + ms + 1000, ms, 1, 12, DateTimeZone.UTC, t + ms, steps.total, false)

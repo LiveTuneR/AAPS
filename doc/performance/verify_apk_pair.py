@@ -31,8 +31,8 @@ for kind, name in [("phone", args.phone), ("wear", args.wear)]:
     sdk = re.search(r"(?:minSdkVersion|sdkVersion):'([^']+)'", manifest)[1]
     target = re.search(r"targetSdkVersion:'([^']+)'", manifest)[1]
     assert package == "info.nightscout.androidaps"
-    previous = {2006: "4.0.0-beta-apex7", 2007: "4.0.0-beta-apex7", 2008: "4.0.0-beta-apex7", 2010: "4.0.1-apex8"}
-    assert (previous if args.previous else {2011: "4.0.2-beta-apex9"}).get(int(version_code)) == version_name
+    previous = {2006: "4.0.0-beta-apex7", 2007: "4.0.0-beta-apex7", 2008: "4.0.0-beta-apex7", 2010: "4.0.1-apex8", 2011: "4.0.2-beta-apex9"}
+    assert (previous if args.previous else {2012: "4.0.2-beta-apex9"}).get(int(version_code)) == version_name
     assert (sdk, target) == (("31", "35") if kind == "phone" else ("30", "30"))
     with zipfile.ZipFile(apk) as z:
         assert z.testzip() is None

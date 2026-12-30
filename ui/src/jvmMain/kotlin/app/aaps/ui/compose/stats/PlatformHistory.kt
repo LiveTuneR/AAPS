@@ -5,3 +5,6 @@ import app.aaps.ui.compose.stats.viewmodels.StatsViewModel
 
 @Composable
 internal actual fun PlatformHistory(viewModel: StatsViewModel) = Unit
+
+@Composable
+internal actual fun PlatformDiagnosticExport() = Unit

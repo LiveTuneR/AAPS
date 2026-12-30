@@ -31,7 +31,7 @@ internal object TelemetrySanitizer {
                 is Number, is Boolean -> value
                 is JSONObject -> objectValue(value,depth+1)
                 is JSONArray -> if (key.lowercase() in arrays) arrayValue(value,depth+1) else JSONObject.NULL
-                is String -> if (key.equals("operationUuid", true)) {
+                is String -> if (key.equals("operationUuid", true) || key == "intervalId") {
                     if (runCatching { java.util.UUID.fromString(value).toString() }.getOrNull() == value.lowercase()) value else JSONObject.NULL
                 } else if (key.lowercase() in texts) safeText(value) else JSONObject.NULL
                 else -> JSONObject.NULL

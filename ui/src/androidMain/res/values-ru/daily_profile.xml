@@ -24,7 +24,7 @@
     <string name="review_filter_repeat">Повтор за 3 ч</string>
     <string name="review_filter_gaps">С пропусками</string>
     <string name="review_filtered_empty">Нет записей с этим фильтром.</string>
-    <string name="review_tag_explain">Пометка хранится на этом устройстве и не меняет терапию. «Неизвестно» снимает пометку.</string>
+    <string name="review_tag_explain">Пометка входит в ZIP и CSV. На подачу она не влияет. «Неизвестно» снимает пометку.</string>
     <string name="review_tag_error">Не удалось прочитать или сохранить пометки. Обновите историю и повторите попытку.</string>
     <string name="review_span">Минимум %1$s · Максимум %2$s</string>
     <string name="review_axis">Часы после записи · Разрыв линии означает пропуск более 5 минут. Кружки отмечают замеры Lumi.</string>

@@ -15,6 +15,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Export all labels for the requested interval, independent of the screen's 96h window and filters. */
+suspend fun exportMealReview(
+    context: android.content.Context,
+    db: app.aaps.core.interfaces.db.PersistenceLayer,
+    from: Long,
+    to: Long
+): String {
+    val review = carbReview(
+        now = to,
+        carbs = db.getCarbsFromTimeNotExpanded(from, ascending = false),
+        boluses = db.getBolusesFromTimeToTime(from - BOLUS_MARGIN, to, ascending = true),
+        // The manual Lumi archive is opt-in for on-screen review. Use native readings for analysis.
+        readings = db.getBgReadingsDataFromTimeToTime(from - 300_000L, to, ascending = true),
+        start = from
+    )
+    return mealCsv(review.events, ReviewNotes.read(context))
+}
+
 /** Fixed columns and typed values only. Keep missing samples blank and carry their origin explicitly. */
 internal fun mealCsv(rows: List<CarbEntry>, annotations: Map<String, MealTag>) = buildString {
     append("recorded_utc,carbs_g,tag,extended,overlap,incomplete,gap,normal_count_30m_either_side,smb_count_4h")

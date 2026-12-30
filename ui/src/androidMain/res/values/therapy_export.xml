@@ -1,6 +1,15 @@
 <resources>
     <string name="therapy_export_title">AAPS diagnostic archive</string>
-    <string name="therapy_export_detail">The ZIP contains health data, settings and algorithm decisions. It has no password. Save it only to a trusted location.</string>
+    <string name="therapy_more">Therapy telemetry</string>
+    <string name="therapy_less">Collapse</string>
+    <string name="therapy_storage">%1$d KiB stored · %2$d dropped · %3$d corrupt</string>
+    <string name="therapy_keep">Keep on device · %1$d d</string>
+    <string name="therapy_report_length">Report period · %1$d d</string>
+    <string name="therapy_gap_note">CGM interval for detecting gaps in this report only. It does not change data collection or loop timing.</string>
+    <string name="therapy_auto">Auto</string>
+    <string name="therapy_interval">%1$d min</string>
+    <string name="therapy_export_detail">One ZIP with AAPS decisions, forecasts, meal labels, activity, battery levels and available Apex V4 comparisons. It includes medical data and settings. The archive is not password protected.</string>
+    <string name="therapy_export_partial">Partial ZIP saved. Check the review section in manifest.json.</string>
     <string name="therapy_export_gaps">The archive may have gaps. Check its error report.</string>
     <string name="therapy_export_days">%1$d d</string>
     <string name="therapy_export_action">Save ZIP</string>

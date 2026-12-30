@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="review_title">Глюкоза после записи углеводов</string>
-    <string name="review_range">Последние 96 часов · 4 часа на запись</string>
+    <string name="review_range">Разметка за 4, 7 или 14 дней · 4 часа на запись</string>
     <string name="review_expanded">Развёрнуто</string>
     <string name="review_collapsed">Свёрнуто</string>
     <string name="review_error">Не удалось прочитать историю. Попробуйте обновить данные.</string>

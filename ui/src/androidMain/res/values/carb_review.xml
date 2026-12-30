@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="review_title">Glucose after a carb entry</string>
-    <string name="review_range">Last 96 hours · 4 hours per entry</string>
+    <string name="review_range">Review 4, 7 or 14 days · 4 hours per entry</string>
     <string name="review_expanded">Expanded</string>
     <string name="review_collapsed">Collapsed</string>
     <string name="review_error">Could not read the history. Try refreshing.</string>

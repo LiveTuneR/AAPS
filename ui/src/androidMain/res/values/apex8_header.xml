@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="apex9_sensor_grid">Sensor %1$s   ·   AAPS grid %2$s %3$s at %4$s</string>
+    <string name="apex9_sensor_wait">Sensor %1$s   ·   Waiting for calculation</string>
+    <string name="apex9_sensor_note">The ring shows the sensor value and its own trend. AAPS calculates on a five-minute grid with the selected smoothing. See SMB for the input to the last calculation.</string>
     <string name="apex9_input_cgm">CGM used for this calculation</string>
     <string name="apex9_input_cob">COB calculation point</string>
     <string name="apex9_input_age_difference">The COB point is %1$d seconds older than the CGM reading.</string>

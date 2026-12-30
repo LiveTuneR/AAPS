@@ -11,6 +11,7 @@ import app.aaps.core.interfaces.pump.PumpDiagnostics
 import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.collectResilient
 import app.aaps.core.interfaces.rx.events.EventPumpStatusChanged
+import app.aaps.core.interfaces.rx.events.EventBucketedDataCreated
 import app.aaps.core.interfaces.rx.events.EventLoopUpdateGui
 import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.interfaces.rx.weardata.WearActivityEvidence
@@ -67,7 +68,12 @@ class TherapyTelemetryCollector(
             rxBus.toFlow(EventData.ActionHeartRate::class),
             rxBus.toFlow(EventData.ActionStepsRate::class)
         ).collectResilient(scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED) { event ->
-            val sample = WearActivityEvidence.phone.accept(event, System.currentTimeMillis()) ?: return@collectResilient
+            val now = System.currentTimeMillis()
+            val sample = WearActivityEvidence.phone.accept(event, now)
+            if (sample == null) {
+                unclockedWearSample(event, now)?.let { telemetry.record(TherapyEventType.ACTIVITY, it) }
+                return@collectResilient
+            }
             val pulse = event is EventData.ActionHeartRate
             telemetry.record(TherapyEventType.ACTIVITY, JSONObject()
                 .put("source", "WEAR_DIRECT")
@@ -76,6 +82,7 @@ class TherapyTelemetryCollector(
                 .put("eventTimestamp", sample.measuredAt)
                 .put("sentAt", sample.sentAt)
                 .put("receivedAt", sample.receivedAt)
+                .put("windowMs", sample.duration)
                 .put(if (pulse) "averageBpm" else "stepsPrevious5m", sample.value))
         }
         scope.launch {
@@ -83,6 +90,19 @@ class TherapyTelemetryCollector(
             catch (error: Exception) { logger.error(LTag.CORE,"Telemetry startup snapshot failed type=${error.javaClass.simpleName}") }
         }
         val observed = ObservedLoopResult(telemetry)
+        // A stored minute can leave the calculation grid unchanged. Log that distinction on the
+        // existing completion signal, without starting another calculation or reading the database.
+        rxBus.toFlow(EventBucketedDataCreated::class).collectResilient(
+            scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED
+        ) {
+            val point = activePlugin.activeIobCobCalculator.ads.lastBg() ?: return@collectResilient
+            if (point.sourceSensor == SourceSensor.AIDEX) {
+                telemetry.record(TherapyEventType.CGM_STAGE, JSONObject()
+                    .put("stage", "GRID").put("rawBgTimestamp", point.timestamp)
+                    .put("glucoseMgdl", point.recalculated).put("gridBeforeSmoothing", point.value)
+                    .put("smoothed", point.smoothed != null).put("calibrated", point.calibrated != null))
+            }
+        }
         rxBus.toFlow(EventAPSCalculationFinished::class).collectResilient(
             scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED
         ) {

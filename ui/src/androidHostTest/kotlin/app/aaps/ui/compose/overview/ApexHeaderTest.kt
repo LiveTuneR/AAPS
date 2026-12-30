@@ -56,6 +56,9 @@ class ApexHeaderTest {
     ): OverviewViewModelFixture {
         val screen = AapsScreenFixture()
         val vm = OverviewViewModelFixture(screen)
+        whenever(screen.dateUtil.timeString(any())).thenAnswer {
+            if (it.getArgument<Long>(0) == OverviewViewModelFixture.NOW) "11:03" else "11:00"
+        }
         whenever(screen.dateUtil.dateAndTimeString(any())).thenReturn("11:00")
         vm.withBg()
         val graph = vm.graphViewModel
@@ -87,6 +90,20 @@ class ApexHeaderTest {
     }
 
     private fun node(key: String) = compose.onNodeWithTag("apex-header-" + key)
+
+    @Test fun liveSensorIsShownSeparatelyFromTheEarlierCalculation() {
+        val vm = render()
+        val now = OverviewViewModelFixture.NOW
+        vm.cache.bgInfoFlow.value = vm.cache.bgInfoFlow.value!!.copy(
+            bgText = "124", timestamp = now, deltaText = null, trendArrow = app.aaps.core.data.model.TrendArrow.SINGLE_DOWN,
+            sensor = app.aaps.core.interfaces.overview.graph.SensorReadout(now, now - 180_000, "135")
+        )
+        compose.onNodeWithTag("apex-cgm-grid").assertIsDisplayed()
+            .assert(hasText("11:03", substring = true)).assert(hasText("135", substring = true)).assert(hasText("11:00", substring = true))
+        node("glucose").assert(hasText("124")).assert(hasText("CGM"))
+        vm.withBg()
+        compose.onNodeWithTag("apex-cgm-grid").assertDoesNotExist()
+    }
 
     @Test
     fun portraitHasThreeRowsNextToGlucoseAndDirectActions() {

@@ -16,6 +16,22 @@ internal class CarbReviewTest {
     private fun bg(min: Int) = GV(timestamp = at(min), raw = null, value = 80.0 + min, trendArrow = TrendArrow.NONE, noise = null, sourceSensor = SourceSensor.UNKNOWN)
     private fun dose(min: Int, type: BS.Type) = BS(timestamp = at(min), amount = 1.0, type = type, iCfg = ICfg("test", 0L, 0L))
 
+    @Test fun sevenDayExportRetainsOlderLabelsAndIgnoresViewFilter() {
+        val rows = listOf(-7 * 1440 - 1, -6 * 1440, -180, -10).mapIndexed { i, minute ->
+            carbs(minute).copy(id = i + 1L, dateCreated = t - 1)
+        }
+        val tags = rows.zip(listOf(MealTag.UNKNOWN, MealTag.WITH_FOOD, MealTag.WITHOUT_FOOD, MealTag.LOW_TREATMENT))
+            .associate { (row, label) -> reviewKey(row)!! to label }
+        val week = carbReview(t, rows, emptyList(), emptyList(), at(-7 * 1440))
+        val csv = mealCsv(week.events, tags)
+        assertThat(week.events).hasSize(3)
+        assertThat(carbReview(t, rows, emptyList(), emptyList()).events).hasSize(2)
+        assertThat(csv).contains(",WITH_FOOD,")
+        assertThat(csv).contains(",WITHOUT_FOOD,")
+        assertThat(csv).contains(",LOW_TREATMENT,")
+        assertThat(csv).doesNotContain("UNKNOWN")
+    }
+
     @Test
     fun `local labels cannot move across reused ids or changed event details`() {
         val saved = carbs(0).copy(id = 8, dateCreated = 123)

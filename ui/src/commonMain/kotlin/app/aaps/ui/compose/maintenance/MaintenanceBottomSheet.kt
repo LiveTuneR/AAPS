@@ -143,6 +143,7 @@ internal fun MaintenanceBottomSheetContent(
             .verticalScroll(rememberScrollState())
             .padding(bottom = 24.dp)
     ) {
+        app.aaps.ui.compose.stats.PlatformDiagnosticExport()
         // Section: Log Files
         SectionHeader(stringResource(CoreUiStrings.log_files))
 

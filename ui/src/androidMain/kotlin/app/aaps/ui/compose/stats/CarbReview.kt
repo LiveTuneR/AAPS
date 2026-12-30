@@ -49,8 +49,7 @@ internal data class CarbEntry(
 
 internal data class CarbReview(val asOf: Long, val events: List<CarbEntry>, val imported: Int)
 
-internal fun carbReview(now: Long, carbs: List<CA>, boluses: List<BS>, readings: List<GV>): CarbReview {
-    val start = now - REVIEW_LENGTH
+internal fun carbReview(now: Long, carbs: List<CA>, boluses: List<BS>, readings: List<GV>, start: Long = now - REVIEW_LENGTH): CarbReview {
     val entries = carbs.filter { it.isValid && it.amount.isFinite() && it.amount > 0 && it.timestamp in start..now }.sortedByDescending { it.timestamp }
     val insulin = boluses.filter { it.isValid && it.amount.isFinite() && it.amount > 0 && !it.isBasalInsulin && it.timestamp <= now }
     val cgm = readings.filter { it.isValid && it.value.isFinite() && it.value > 0 && it.timestamp <= now }

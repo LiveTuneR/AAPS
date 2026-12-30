@@ -71,6 +71,30 @@ internal class ShadowJournal(root: File, serial: String) {
 
     private fun file(day: Long) = File(dir, "${day}-${key}.csv")
 
+    /** Historical view for the combined archive. Copy only this pump's files, never a serial or a path. */
+    fun snapshot(fromUtc: Long, toUtc: Long): String? {
+        require(fromUtc <= toUtc)
+        val days = (maxOf(fromUtc / DAY, toUtc / DAY - 6)..toUtc / DAY)
+        val blocks = synchronized(lock) {
+            days.mapNotNull { day -> file(day).takeIf { it.isFile }?.readText() }
+        }
+        if (blocks.isEmpty()) return null
+        val result = StringBuilder(HEADER).append('\n')
+        for (block in blocks) for (line in block.lineSequence()) {
+            if (line.isBlank()) continue
+            val at = line.substringBefore(',').toLongOrNull() ?: error("Invalid comparison timestamp")
+            if (at !in fromUtc..toUtc) continue
+            val fields = line.split(',')
+            require(fields.size == HEADER.count { it == ',' } + 1 && fields.all { field ->
+                field.isEmpty() || field == "true" || field == "false" ||
+                    field.all { it in 'A'..'Z' || it == '_' } || field.toDoubleOrNull()?.isFinite() == true ||
+                    DAY_LABEL.matches(field)
+            })
+            result.append(line).append('\n')
+        }
+        return result.toString().takeIf { result.length > HEADER.length + 1 }
+    }
+
     private fun Observation.csv(): String {
         fun Double?.field() = this?.let { String.format(Locale.ROOT, "%.9f", it) }
         return listOf(
@@ -84,6 +108,7 @@ internal class ShadowJournal(root: File, serial: String) {
 
     companion object {
         private val lock = Any()
+        private val DAY_LABEL = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
         private const val DAY = 86_400_000L
         const val HEADER = "heartbeat_ms,pump_ms,utc_offset_ms,protocol_minor,result,missing,status_steps,pump_day," +
             "day_scheduled_steps,day_temp_steps,day_bolus_steps,suspended,from_ms,to_ms,midnight,scheduled_steps,temp_steps," +

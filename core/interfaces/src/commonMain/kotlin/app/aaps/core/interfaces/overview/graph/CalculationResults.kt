@@ -78,6 +78,7 @@ data class BgInfoData(
     val shortAvgDeltaText: String?,// Formatted short avg delta
     val longAvgDelta: Double?,     // Long average delta in user units
     val longAvgDeltaText: String?, // Formatted long avg delta
+    val sensor: SensorReadout? = null // Presentation only. The APS input is still reported separately.
 )
 
 /**

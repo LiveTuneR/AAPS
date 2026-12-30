@@ -16,6 +16,9 @@ import app.aaps.core.interfaces.rx.events.EventMobileToWearWatchface
 import app.aaps.core.interfaces.rx.events.EventWearUpdateGui
 import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.data.diagnostics.EnergyRuntimeCounters
+import app.aaps.core.interfaces.telemetry.BatteryObservation
+import app.aaps.core.interfaces.telemetry.TherapyEventType
+import app.aaps.core.interfaces.telemetry.TherapyTelemetryOwner
 import app.aaps.core.interfaces.utils.fabric.FabricPrivacy
 import app.aaps.plugins.sync.wear.WearPlugin
 import com.google.android.gms.tasks.Tasks
@@ -115,6 +118,11 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
 
         if (wearPlugin.isEnabled()) {
             when (messageEvent.path) {
+                rxPath + BatteryObservation.PATH_SUFFIX -> {
+                    if (messageEvent.sourceNodeId != transcriptionNodeId) return
+                    val data = BatteryObservation.watch(messageEvent.data, System.currentTimeMillis()) ?: return
+                    (applicationContext as? TherapyTelemetryOwner)?.therapyTelemetry?.record(TherapyEventType.ENERGY, data)
+                }
                 rxPath          -> {
                     aapsLogger.debug(LTag.WEAR, "onMessageReceived rxPath: ${messageEvent.data.size} bytes")
                     val command = EventData.deserialize(String(messageEvent.data))
@@ -133,6 +141,7 @@ class DataLayerListenerServiceMobile : WearableListenerService() {
                     }
                     val now = System.currentTimeMillis()
                     if (measured in 1..now) EnergyRuntimeCounters.duration("wear.rx.$kind.age", now - measured)
+                    else EnergyRuntimeCounters.add("wear.rx.$kind.missingOrInvalidTime")
                 }
 
                 rxWatchfacePath -> {

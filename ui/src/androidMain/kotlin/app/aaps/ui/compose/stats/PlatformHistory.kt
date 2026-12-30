@@ -31,13 +31,15 @@ internal suspend fun StatsViewModel.loadDailyProfile(archive: Context?): DailyPr
     dailyProfile(today, zone, reviewReadings(archive, start, end))
 }
 
-internal suspend fun StatsViewModel.loadCarbReview(archive: Context?): CarbReview = withContext(Dispatchers.IO) {
+internal suspend fun StatsViewModel.loadCarbReview(archive: Context?, days: Int): CarbReview = withContext(Dispatchers.IO) {
     val now = dateUtil.now()
-    val from = now - REVIEW_LENGTH
+    require(days == 4 || days == 7 || days == 14)
+    val from = now - days * 86_400_000L
     carbReview(
         now,
         persistenceLayer.getCarbsFromTimeNotExpanded(from, ascending = false),
         persistenceLayer.getBolusesFromTimeToTime(from - BOLUS_MARGIN, now, ascending = true),
-        reviewReadings(archive, from - 300_000L, now)
+        reviewReadings(archive, from - 300_000L, now),
+        start = from
     )
 }

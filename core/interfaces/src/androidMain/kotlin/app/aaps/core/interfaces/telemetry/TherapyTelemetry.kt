@@ -7,7 +7,8 @@ import java.io.File
 enum class TherapyEventType {
     PROCESS_START, PROCESS_STOP, CLOCK_CHANGE, CGM, SCHEDULER, CALCULATION, APS_INPUT, APS_DECISION, CONSTRAINT,
     TBR_REQUEST, SMB_REQUEST, PUMP_QUEUE, PUMP_DISPATCH, PUMP_SENT, PUMP_RESULT, HISTORY_RECONCILIATION,
-    THERAPY_EVENT, PUMP_STATE, SETTINGS_SNAPSHOT, SETTINGS_CHANGE, ACTIVITY, ERROR, TELEMETRY_STORAGE_PRESSURE
+    THERAPY_EVENT, PUMP_STATE, SETTINGS_SNAPSHOT, SETTINGS_CHANGE, ACTIVITY, ERROR, TELEMETRY_STORAGE_PRESSURE,
+    ENERGY, CGM_STAGE
 }
 
 data class TherapyTelemetryHealth(
@@ -41,5 +42,18 @@ interface TherapyTelemetry {
     /** Process teardown only; cancels diagnostic deadlines and drains accepted writer work. */
     fun stop() { }
     fun setRetentionDays(days: Int)
-    suspend fun export(startUtc: Long, endUtc: Long, expectedCgmIntervalMs: Long? = null): File
+    suspend fun export(startUtc: Long, endUtc: Long, expectedCgmIntervalMs: Long? = null, review: ReviewFiles = ReviewFiles()): File
+}
+
+/** Snapshots prepared on IO, before the telemetry writer is called. No arbitrary attachments. */
+data class ReviewFiles(
+    val meals: String? = null,
+    val apex: String? = null,
+    val missingMeals: Boolean = false,
+    val missingApex: Boolean = false
+)
+
+/** A read-only local journal. Implementations must not query or connect to a pump. */
+interface ApexReviewSource {
+    fun comparisonCsv(fromUtc: Long, toUtc: Long): String?
 }

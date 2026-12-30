@@ -51,6 +51,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import app.aaps.core.interfaces.telemetry.BatteryObservation
 
 /** Activity is periodic. Never send it to the last known phone after it went offline. */
 internal class WearActivityLink {
@@ -70,6 +71,7 @@ internal class WearActivityLink {
 }
 
 class DataLayerListenerServiceWear : WearableListenerService() {
+    private val batteryObservation = BatteryObservation()
 
     @Inject lateinit var aapsLogger: AAPSLogger
     @Inject lateinit var sp: SP
@@ -157,6 +159,17 @@ class DataLayerListenerServiceWear : WearableListenerService() {
                 rxBus.send(command.also { it.sourceNodeId = messageEvent.sourceNodeId })
                 // Use this sender
                 transcriptionNodeId = messageEvent.sourceNodeId
+                val node = messageEvent.sourceNodeId
+                if (batteryObservation.due(android.os.SystemClock.elapsedRealtime())) scope.launch(Dispatchers.IO) {
+                    try {
+                        val level = BatteryObservation.level(this@DataLayerListenerServiceWear) ?: return@launch
+                        val bytes = BatteryObservation.packet(level, System.currentTimeMillis(),
+                            sp.getBoolean(R.string.key_heart_rate_sampling, false),
+                            sp.getBoolean(R.string.key_steps_sampling, false))
+                        if (activityLink.current?.node == node) messageClient.sendMessage(node, rxPath + BatteryObservation.PATH_SUFFIX, bytes)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { aapsLogger.debug(LTag.WEAR, "Watch battery observation unavailable") }
+                }
                 aapsLogger.debug(LTag.WEAR, "Updated node: $transcriptionNodeId")
             }
 

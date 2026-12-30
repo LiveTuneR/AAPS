@@ -9,6 +9,8 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ListenableWorker
 import androidx.work.WorkManager
 import app.aaps.core.data.diagnostics.EnergyRuntimeCounters
+import app.aaps.core.interfaces.telemetry.TherapyEventType
+import app.aaps.core.interfaces.telemetry.TherapyTelemetryOwner
 import app.aaps.core.interfaces.logging.AAPSLogger
 import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.receivers.Intents
@@ -139,6 +141,12 @@ open class DataReceiver : MetroBroadcastReceiver() {
                         if (sent - sample >= 60_000L) EnergyRuntimeCounters.add("lumiflex.receivedSentAgeAtLeast60s")
                         EnergyRuntimeCounters.duration("lumiflex.sampleToSend", sent - sample)
                         EnergyRuntimeCounters.duration("lumiflex.sendToReceive", receivedAt - sent)
+                        // Diagnostic timestamps only. The worker payload and the ordering of writes stay unchanged.
+                        (context.applicationContext as? TherapyTelemetryOwner)?.therapyTelemetry?.record(
+                            TherapyEventType.CGM_STAGE,
+                            org.json.JSONObject().put("source", "LUMIFLEX").put("stage", "RECEIVED")
+                                .put("rawBgTimestamp", sample).put("sentAt", sent).put("receivedAt", receivedAt)
+                        )
                     } else EnergyRuntimeCounters.add("lumiflex.invalidTiming")
                 }
             } catch (_: RuntimeException) {

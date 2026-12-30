@@ -154,7 +154,7 @@ fun BgInfoSection(
             circleSize = size,
             ringStrokeWidth = ringStrokeWidth + progressGap + progressStrokeWidth,
             delta = {
-                bgInfo.deltaText?.let { delta ->
+                (if (bgInfo.sensor != null) "CGM" else bgInfo.deltaText)?.let { delta ->
                     Text(
                         text = delta,
                         // Left to right also in a right-to-left language, or "+0.4" shows as "0.4+"

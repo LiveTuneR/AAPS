@@ -304,6 +304,9 @@ private fun GlucoseTab(state: StatsUiState, viewModel: StatsViewModel) {
 @Composable
 internal expect fun PlatformHistory(viewModel: StatsViewModel)
 
+@Composable
+internal expect fun PlatformDiagnosticExport()
+
 /** One tab: its sections, scrolling on their own. */
 @Composable
 private fun StatsPage(content: @Composable ColumnScope.() -> Unit) {

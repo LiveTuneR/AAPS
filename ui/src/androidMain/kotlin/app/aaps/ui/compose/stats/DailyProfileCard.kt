@@ -41,6 +41,8 @@ internal fun <T : Any> HistoryPanel(
     @StringRes subtitle: Int,
     load: suspend (Context?) -> T,
     imported: (T) -> Int,
+    windowDays: Int? = null,
+    controls: (@Composable () -> Unit)? = null,
     content: @Composable (T) -> Unit
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
@@ -66,10 +68,10 @@ internal fun <T : Any> HistoryPanel(
             val owner = LocalLifecycleOwner.current
             val context = LocalContext.current.applicationContext
             var revision by remember { mutableIntStateOf(0) }
-            var data by remember(archive, revision, sourceRevision) { mutableStateOf<T?>(null) }
-            var failed by remember(archive, revision, sourceRevision) { mutableStateOf(false) }
+            var data by remember(archive, revision, sourceRevision, windowDays) { mutableStateOf<T?>(null) }
+            var failed by remember(archive, revision, sourceRevision, windowDays) { mutableStateOf(false) }
             val latestLoad by rememberUpdatedState(load)
-            LaunchedEffect(owner, archive, revision, sourceRevision) {
+            LaunchedEffect(owner, archive, revision, sourceRevision, windowDays) {
                 owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                     failed = false
                     data = null
@@ -86,6 +88,7 @@ internal fun <T : Any> HistoryPanel(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                controls?.invoke()
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(R.string.history_lumi_toggle), Modifier.weight(1f))
                     val label = stringResource(R.string.history_lumi_toggle)

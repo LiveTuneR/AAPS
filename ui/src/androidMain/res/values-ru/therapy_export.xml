@@ -1,6 +1,15 @@
 <resources>
     <string name="therapy_export_title">Архив работы AAPS</string>
-    <string name="therapy_export_detail">В ZIP входят медицинские данные, настройки и решения алгоритма. Архив без пароля. Сохраняйте его только в доверенном месте.</string>
+    <string name="therapy_more">Телеметрия терапии</string>
+    <string name="therapy_less">Свернуть</string>
+    <string name="therapy_storage">Занято %1$d КиБ · Потеряно записей %2$d · Повреждено %3$d</string>
+    <string name="therapy_keep">Хранение на устройстве · %1$d дн.</string>
+    <string name="therapy_report_length">Период отчёта · %1$d дн.</string>
+    <string name="therapy_gap_note">Интервал CGM для поиска пропусков в отчёте. Не меняет частоту приёма данных или работу петли.</string>
+    <string name="therapy_auto">Авто</string>
+    <string name="therapy_interval">%1$d мин</string>
+    <string name="therapy_export_detail">Один ZIP с решениями AAPS, прогнозами, пометками еды, активностью, зарядом и доступными сравнениями Apex V4. Внутри медицинские данные и настройки. Архив без пароля.</string>
+    <string name="therapy_export_partial">ZIP сохранён частично. Проверьте раздел review в manifest.json.</string>
     <string name="therapy_export_gaps">В архиве возможны пропуски. Проверьте раздел ошибок в отчёте.</string>
     <string name="therapy_export_days">%1$d дн.</string>
     <string name="therapy_export_action">Сохранить ZIP</string>

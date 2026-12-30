@@ -248,13 +248,15 @@ internal class TherapyTelemetryStore(
         expectedInterval: Long? = null,
         supportFiles: List<File> = emptyList(),
         buildProvenance: JSONObject = JSONObject().put("sourceSha", buildSha),
+        review: app.aaps.core.interfaces.telemetry.ReviewFiles = app.aaps.core.interfaces.telemetry.ReviewFiles(),
     ): JSONObject {
         require(from <= to)
         require(expectedInterval == null || expectedInterval > 0)
         check(!closed)
         val temp = Files.createTempDirectory(requireNotNull(output.absoluteFile.parentFile).toPath(),"telemetry-export-").toFile()
         try {
-            val names = listOf("therapy-events.jsonl","aps-decisions.jsonl","errors.jsonl","telemetry.jsonl")
+            val names = listOf("therapy-events.jsonl","aps-decisions.jsonl","errors.jsonl","telemetry.jsonl",
+                "activity.csv", "battery.csv", "energy-runtime.jsonl", "cgm-timing.csv")
             val writers = names.associateWith { File(temp,it).bufferedWriter() }
             val settings = JSONArray()
             val carryInSettings = mutableListOf<JSONObject>()
@@ -270,6 +272,7 @@ internal class TherapyTelemetryStore(
             var periodLast: Long? = null
             val unreadable = JSONArray()
             try {
+                val tables = ReviewTables(writers)
                 val files = filesInDirectory()?.filter {
                     it.name == "active.jsonl" || it.name.endsWith(".jsonl.gz") && segmentIndex[it.name]?.let { metadata ->
                         metadata.optLong("lastUtc") >= from && metadata.optLong("firstUtc") <= to
@@ -290,6 +293,7 @@ internal class TherapyTelemetryStore(
                         val data = record.getJSONObject("data")
                         summary.accept(record)
                         forecasts.accept(record)
+                        tables.accept(record)
                         count++
                         writers.getValue("telemetry.jsonl").appendLine(record.toString())
                         when (type) {
@@ -314,6 +318,8 @@ internal class TherapyTelemetryStore(
             File(temp,"settings-snapshots.json").writeText(JSONObject().put("schemaVersion",1)
                 .put("contextBeforePeriod",JSONArray(carryInSettings)).put("records",settings).toString())
             summary.write(File(temp,"therapy-minute.csv"),from,to,File(temp,"therapy-decisions.csv"))
+            review.meals?.let { File(temp, "aaps-meals.csv").writeText(it) }
+            review.apex?.let { File(temp, "apex-v4-shadow.csv").writeText(it) }
             // Infer a minute only from a strong sequence of valid AiDEX-format samples.
             val minuteCadence = expectedInterval == null && samples.size >= 10 &&
                 samples.values.all { it.getJSONObject("data").optString("sourceSensor") == "AIDEX" } &&
@@ -363,6 +369,11 @@ internal class TherapyTelemetryStore(
                 .put("coverageVerified",cadence != null && gaps.length()==0 && duplicateDecisions==0L)
                 .put("retentionDays",retentionDays).put("diskLimitBytes",diskLimit).put("fileSha256",hashes)
                 .put("retentionClockUncertain",state.optBoolean("retentionClockUncertain"))
+                .put("review", JSONObject()
+                    .put("meals", if (review.missingMeals) "ERROR" else if (review.meals != null) "INCLUDED" else "UNAVAILABLE")
+                    .put("apexV4", if (review.missingApex) "ERROR" else if (review.apex != null) "INCLUDED" else "NO_LOCAL_ROWS")
+                    .put("energy", "Battery samples are device levels. Compare runtime deltas within a single intervalId only.")
+                    .put("time", "UTC ms except recorded_utc (ISO 8601). CGM and APS use mg/dL. Missing values are blank."))
             File(temp,"manifest.json").writeText(manifest.toString(2))
             ZipOutputStream(FileOutputStream(output)).use { zip ->
                 temp.listFiles().orEmpty().sortedBy { it.name }.forEach { file ->

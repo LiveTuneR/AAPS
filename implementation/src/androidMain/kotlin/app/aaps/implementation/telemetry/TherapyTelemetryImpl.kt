@@ -9,6 +9,7 @@ import app.aaps.core.interfaces.logging.LTag
 import app.aaps.core.interfaces.telemetry.TherapyEventType
 import app.aaps.core.interfaces.telemetry.TherapyTelemetry
 import app.aaps.core.interfaces.telemetry.TherapyTelemetryHealth
+import app.aaps.core.interfaces.telemetry.ReviewFiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -64,7 +65,7 @@ class TherapyTelemetryImpl(
     )
     private val diagnosticBatches = AtomicLong()
     private val diagnosticTypes = setOf(TherapyEventType.PUMP_STATE, TherapyEventType.ACTIVITY,
-        TherapyEventType.CALCULATION, TherapyEventType.SCHEDULER)
+        TherapyEventType.CALCULATION, TherapyEventType.SCHEDULER, TherapyEventType.CGM_STAGE, TherapyEventType.ENERGY)
     private val store by lazy { TherapyTelemetryStore(File(context.filesDir,"therapy-telemetry-v1"),config.HEAD,
         monotonic = { SystemClock.elapsedRealtimeNanos() }) }
 
@@ -135,7 +136,7 @@ class TherapyTelemetryImpl(
 
     override fun setRetentionDays(days: Int) {
         require(days in 4..14)
-        try { writer.execute { try { store.setRetention(days); refreshHealth() } catch (e: Exception) { failed(e) } } }
+        try { writer.execute { try { store.setRetention(days); refreshHealth(force = true) } catch (e: Exception) { failed(e) } } }
         catch (e: RejectedExecutionException) { failed(e) }
     }
 
@@ -149,13 +150,13 @@ class TherapyTelemetryImpl(
         finally { writer.shutdown() }
     }
 
-    override suspend fun export(startUtc: Long, endUtc: Long, expectedCgmIntervalMs: Long?): File = suspendCancellableCoroutine { continuation ->
+    override suspend fun export(startUtc: Long, endUtc: Long, expectedCgmIntervalMs: Long?, review: ReviewFiles): File = suspendCancellableCoroutine { continuation ->
         try { writer.execute {
             var output: File? = null
             try {
                 flushDiagnostics()
                 flushDrops()
-                output = File(context.cacheDir, "AAPS_THERAPY_${System.currentTimeMillis()}_${config.HEAD.take(7)}.zip")
+                output = File.createTempFile("AAPS_THERAPY_", ".zip", context.cacheDir)
                 // Raw app logs, packet traces and operation journals are outside this export.
                 val supportFiles = emptyList<File>()
                 store.export(
@@ -173,6 +174,7 @@ class TherapyTelemetryImpl(
                             .put("criticalEvents", "Serialized writer admission and per-record fsync; record API asynchronous; bolus-operation journal unchanged"))
                         .put("telemetryPerformance", performanceJson())
                         .put("energyRuntime", JSONObject(app.aaps.core.data.diagnostics.EnergyRuntimeCounters.snapshot())),
+                    review = review,
                 )
                 refreshHealth()
                 if (continuation.isActive) continuation.resume(output) else output.delete()
@@ -233,9 +235,9 @@ class TherapyTelemetryImpl(
         _health.value=_health.value.copy(lastErrorType=error.javaClass.simpleName)
         logger.error(LTag.CORE,"TherapyTelemetry failure type=${error.javaClass.simpleName}")
     }
-    private fun refreshHealth() {
+    private fun refreshHealth(force: Boolean = false) {
         val now = SystemClock.elapsedRealtimeNanos()
-        if (lastHealthRefresh != Long.MIN_VALUE && now - lastHealthRefresh < 1_000_000_000L) return
+        if (!force && lastHealthRefresh != Long.MIN_VALUE && now - lastHealthRefresh < 1_000_000_000L) return
         lastHealthRefresh = now
         val admission = admissionLatency.snapshot()
         val append = storeAppendLatency.snapshot()

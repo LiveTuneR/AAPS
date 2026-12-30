@@ -24,7 +24,7 @@
     <string name="review_filter_repeat">Repeat within 3 h</string>
     <string name="review_filter_gaps">Sensor gaps</string>
     <string name="review_filtered_empty">No entries match this filter.</string>
-    <string name="review_tag_explain">Your label stays on this device and does not change therapy. Choose Unknown to clear it.</string>
+    <string name="review_tag_explain">The ZIP and CSV include your label. It does not change therapy. Choose Unknown to clear it.</string>
     <string name="review_tag_error">Could not read or save labels. Refresh history and try again.</string>
     <string name="review_span">Lowest %1$s · Highest %2$s</string>
     <string name="review_axis">Hours since entry · Gaps over 5 min break the line. Rings mark Lumi readings.</string>

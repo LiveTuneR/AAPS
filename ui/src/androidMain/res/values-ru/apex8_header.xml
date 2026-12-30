@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="apex9_sensor_grid">Сенсор %1$s   ·   Сетка AAPS %2$s %3$s в %4$s</string>
+    <string name="apex9_sensor_wait">Сенсор %1$s   ·   Ожидание расчёта</string>
+    <string name="apex9_sensor_note">В круге показаны значение и направление от сенсора. Для расчёта AAPS использует пятиминутную сетку с выбранным сглаживанием. Вход последнего расчёта указан в разделе SMB.</string>
     <string name="apex9_input_cgm">CGM в этом расчёте</string>
     <string name="apex9_input_cob">Точка расчёта COB</string>
     <string name="apex9_input_age_difference">Точка COB старше показания CGM на %1$d с.</string>

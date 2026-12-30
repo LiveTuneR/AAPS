@@ -6,7 +6,7 @@ object Versions {
 
     // On change edit aaps-ci.yml
     const val appVersion = "4.0.2-beta-apex9"
-    const val versionCode = 2011
+    const val versionCode = 2012
 
     const val compileSdk = 37
     // Compose 1.13 needs 37.1 or later. Set through `compileSdk { release(..) { minorApiLevel } }`,

@@ -14,7 +14,7 @@ internal fun reviewKey(entry: CA): String? {
     return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray()).joinToString("") { "%02x".format(it) }
 }
 
-/** App-private, excluded from Android backup and independent of settings export and therapy storage. */
+/** App-private. Only the selected period’s labels leave through the review CSV or user-requested ZIP. */
 internal object ReviewNotes {
     private fun notes(context: Context) = AtomicFile(File(context.noBackupFilesDir, "carb-review-v1.properties"))
 

@@ -16,6 +16,7 @@ import androidx.core.app.RemoteInput
 import androidx.core.os.bundleOf
 import app.aaps.core.data.model.GlucoseUnit
 import app.aaps.core.data.model.TrendArrow
+import app.aaps.core.interfaces.overview.graph.MinuteGlucose
 import app.aaps.core.data.plugin.PluginType
 import app.aaps.core.interfaces.aps.Loop
 import app.aaps.core.interfaces.configuration.Config
@@ -250,11 +251,14 @@ class PersistentNotificationPlugin(
         var unreadConversationBuilder: NotificationCompat.CarExtender.UnreadConversation.Builder? = null
         if (profileFunction.isProfileValid("Notification")) {
             val lastBG = iobCobCalculator.ads.lastBg()
-            val glucoseStatus = glucoseStatusProvider.glucoseStatusData
+            val stored = MinuteGlucose.read(lastBG) { persistenceLayer.getLastGlucoseValue() }
+            val sensor = MinuteGlucose.select(lastBG, stored, dateUtil.now())
+            val glucoseStatus = if (sensor == null) glucoseStatusProvider.glucoseStatusData else null
             val units = profileFunction.getUnits()
-            if (lastBG != null) {
-                bgStatusChipText = profileUtil.fromMgdlToStringInUnits(lastBG.recalculated)
-                val fromMgdlToUnits = profileUtil.fromMgdlToUnits(lastBG.recalculated)
+            val displayValue = sensor?.value ?: lastBG?.recalculated
+            if (displayValue != null) {
+                bgStatusChipText = profileUtil.fromMgdlToStringInUnits(displayValue)
+                val fromMgdlToUnits = profileUtil.fromMgdlToUnits(displayValue)
                 metricValue = if (units == GlucoseUnit.MMOL) {
                     // Always one decimal. The default minimum is 0, which showed 9.0 as "9" (#5240).
                     FixedFloat(
@@ -276,12 +280,18 @@ class PersistentNotificationPlugin(
                 // known yet - for example right after a start, with fewer than two readings.
                 // NONE and the two triples have no glyph in TrendArrow.symbol, only the
                 // placeholders "??" and "X", so they are dropped rather than printed.
-                val trendSymbol = trendCalculator.getTrendArrow(iobCobCalculator.ads)
+                val trendSymbol = (sensor?.trendArrow ?: trendCalculator.getTrendArrow(iobCobCalculator.ads))
                     ?.takeIf { it != TrendArrow.NONE && it != TrendArrow.TRIPLE_UP && it != TrendArrow.TRIPLE_DOWN }
                     ?.symbol
                 line1 = bgStatusChipText + (trendSymbol?.let { " $it" } ?: "")
                 line1WithDelta = bgStatusChipText + (trendSymbol?.let { " $it" } ?: "")
-                if (glucoseStatus != null) {
+                if (sensor != null) {
+                    val time = dateUtil.timeString(sensor.timestamp)
+                    val stale = dateUtil.now() - sensor.timestamp > 7 * 60_000L
+                    line1 = if (stale) "$bgStatusChipText · ${rh.gs(R.string.old_data)} · $time"
+                            else "$line1 · CGM $time"
+                    line1WithDelta = line1
+                } else if (glucoseStatus != null) {
                     val delta = leftToRightText(profileUtil.fromMgdlToSignedStringInUnits(glucoseStatus.delta))
                     line1 += " $delta"
                     line1WithDelta += " $delta"

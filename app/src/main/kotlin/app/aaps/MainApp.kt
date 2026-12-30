@@ -33,6 +33,10 @@ import app.aaps.core.interfaces.notifications.NotificationLevel
 import app.aaps.core.interfaces.pump.emulator.PumpEmulators
 import app.aaps.core.interfaces.rx.events.EventAppInitialized
 import app.aaps.core.interfaces.telemetry.TherapyTelemetryOwner
+import app.aaps.core.interfaces.telemetry.ApexReviewSource
+import app.aaps.core.interfaces.telemetry.BatteryObservation
+import app.aaps.core.interfaces.telemetry.TherapyEventType
+import app.aaps.core.interfaces.telemetry.ReviewFiles
 import app.aaps.core.interfaces.tempTargets.toJson
 import app.aaps.core.keys.BooleanKey
 import app.aaps.core.keys.BooleanNonKey
@@ -115,6 +119,35 @@ class MainApp : Application(), TherapyTelemetryOwner, LegacyApexRecords, MetroMe
         else metroGraphs.injectMembers(target)
 
     override val therapyTelemetry get() = metroGraphs.therapyTelemetryCollector.telemetry
+    private val batteryObservation = BatteryObservation()
+
+    private fun observePower() {
+        if (!batteryObservation.due(android.os.SystemClock.elapsedRealtime())) return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                val now = System.currentTimeMillis()
+                val data = BatteryObservation.level(this@MainApp)?.json("PHONE", now)
+                    ?: org.json.JSONObject().put("source", "PHONE").put("measuredAt", now)
+                data.put("runtime", org.json.JSONObject(app.aaps.core.data.diagnostics.EnergyRuntimeCounters.snapshot()))
+                data.put("samsungEnabled", preferences.get(app.aaps.core.keys.BooleanNonKey.OverviewSamsungShadow))
+                therapyTelemetry.record(TherapyEventType.ENERGY, data)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("battery.phone.failure") }
+        }
+    }
+
+    override suspend fun reviewFiles(fromUtc: Long, toUtc: Long): ReviewFiles {
+        // The archive must still be usable if an optional journal is damaged.
+        val meals = try {
+            app.aaps.ui.compose.stats.exportMealReview(this, persistenceLayer, fromUtc, toUtc)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { null }
+        val apex = try {
+            activePlugin.getPluginsList().filterIsInstance<ApexReviewSource>().singleOrNull()?.comparisonCsv(fromUtc, toUtc)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { return ReviewFiles(meals, missingMeals = meals == null, missingApex = true) }
+        return ReviewFiles(meals, apex, missingMeals = meals == null)
+    }
     override val metroViewModelFactory: MetroViewModelFactory get() = metroGraphs.viewModelFactory
 
     /**
@@ -541,6 +574,7 @@ class MainApp : Application(), TherapyTelemetryOwner, LegacyApexRecords, MetroMe
         refreshWidget = Runnable {
             handler.postDelayed(refreshWidget, 60000)
             widgetUpdater.update("ScheduleEveryMin")
+            observePower()
             if (Build.VERSION.SDK_INT >= 28) {
                 app.aaps.ui.compose.overview.BackgroundActivity.tick(this@MainApp, scope, preferences)
             }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -23,9 +24,16 @@ import java.text.NumberFormat
 
 @Composable
 internal fun CarbReviewCard(viewModel: StatsViewModel) {
+    var days by rememberSaveable { mutableIntStateOf(4) }
     HistoryPanel(
-        R.string.review_title, R.string.review_range, viewModel::loadCarbReview,
-        imported = { review -> review.imported }
+        R.string.review_title, R.string.review_range, { archive -> viewModel.loadCarbReview(archive, days) },
+        imported = { review -> review.imported }, windowDays = days,
+        controls = {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (n in listOf(4, 7, 14)) FilterChip(selected = n == days, onClick = { days = n },
+                    label = { Text(stringResource(R.string.therapy_export_days, n)) })
+            }
+        }
     ) { snapshot ->
         if (snapshot.events.isEmpty()) Text(stringResource(R.string.review_empty))
         else CarbDetail(snapshot, viewModel)

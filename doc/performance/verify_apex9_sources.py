@@ -110,7 +110,7 @@ REVIEWED = {
     'workflow/src/commonTest/kotlin/app/aaps/workflow/CoroutineCalculationExecutorTest.kt':'de2fb38f5aeb7cfe878b31e51cbe570b101d7971',
     'workflow/src/androidHostTest/kotlin/app/aaps/workflow/DatabaseResetTest.kt':'d675f51d2f898dcb78fcdf97635b2d4d82dfe84f',
     # CGM timing and history, parser checks, BLE resources.
-    RECEIVER:'47193e4ee8509b19a97473e8d32bab2729bac12c',
+    RECEIVER:'e72ae2294ac9235c5591824bf91de35fe50c5076',
     RECEIVER_TEST:'4541f513399e217253cd48aded010c0187bc6fc7',
     CGM_TEST:'b3b75bde7823487424db83766d39a48c20f744e0',
     CGM_TESTS+'AidexWorkerTest.kt':'74bd0584a6d0c25d312455dadafa4bae303ffa4a',
@@ -161,11 +161,11 @@ IDENTITY_AND_OBSERVER = {
     'plugins/main/src/commonMain/kotlin/app/aaps/plugins/main/iob/iobCobCalculator/data/AutosensDataStoreObject.kt':'d837b7542b646847c3f7ac16eb16fd52a6279890',
     'database/impl/src/commonMain/kotlin/app/aaps/database/transactions/CgmSourceTransaction.kt':'49c45620bfa77b335d45060649be4bb24dd30e5b',
     'database/persistence/src/commonMain/kotlin/app/aaps/database/persistence/PersistenceLayerImpl.kt':'853a3b1acd1e235a88ae03b0eb9cb92fb8926f69',
-    'buildSrc/src/main/kotlin/Versions.kt':'db4ce5e34578f2b6511347f626d1f8e7c347e561',
+    'buildSrc/src/main/kotlin/Versions.kt':'5fe7673e619c6b3fc265dceb640625a34edee1f6',
     'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/ForecastAudit.kt':'58b4f860002e1ed5e20ed2abb60f8a0f3cd0bd34',
     'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/PostMealShadow.kt':'c21f0bd3e666bf6a429258ab7b38b2ec0e4617a7',
-    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryCollector.kt':'c8913a359e4818f817d87f5a9d52c52df06e042d',
-    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryStore.kt':'46c2d87983244fb9cc7e43b5cf08d04243f6b32c',
+    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryCollector.kt':'cb9a2fb9794c8a5b48bff0d5bd6f2bb693eb2c55',
+    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryStore.kt':'1ecc500c145d395b0aff35c0bc89d35ebf83802a',
 }
 def git(*args):
     return subprocess.check_output(['git',*args]).decode('utf-8','surrogateescape')
@@ -185,8 +185,8 @@ def check():
     if changed!=set(APEX_READS):
         raise SystemExit('Unexpected Apex7 command changes '+str(changed^set(APEX_READS)))
     # Kotlin 2.5 requires an explicit Unit on the history failure callback.
-    # Includes the V4 observer, alarm replacement by handle, standard urgent audio and their tests.
-    if git('rev-parse','HEAD:pump/apex/src').strip()!='9dccd935be786fa58ff30a66193a6ec48fe48ebf':
+    # Includes the V4 observer and read-only CSV snapshot, alarm replacement, urgent audio and tests.
+    if git('rev-parse','HEAD:pump/apex/src').strip()!='8b707de0a8bc38b3a3fa34bd302216781818f3ae':
         raise SystemExit('Apex source or tests differ from the reviewed local driver')
     # SiBionics follows the upstream removal of the shared Nightscout upload switch.
     # Pin the complete native driver trees, original client library, tests and notices.

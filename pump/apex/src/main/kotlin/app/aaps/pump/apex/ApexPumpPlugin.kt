@@ -112,7 +112,12 @@ class ApexPumpPlugin @Inject constructor(
         .description(TextRef.AndroidRes(R.string.apex_plugin_description)),
     ownPreferences = ApexBooleanKey.entries + ApexDoubleKey.entries + ApexStringKey.entries,
     aapsLogger, rh, preferences, commandQueue, notificationManager
-), Pump, PluginConstraints, PumpDiagnostics {
+), Pump, PluginConstraints, PumpDiagnostics, app.aaps.core.interfaces.telemetry.ApexReviewSource {
+
+    override fun comparisonCsv(fromUtc: Long, toUtc: Long): String? {
+        val selected = preferences.get(ApexStringKey.SerialNumber).takeIf { it.isNotBlank() } ?: return null
+        return app.aaps.pump.apex.shadow.ShadowJournal(context.noBackupFilesDir, selected).snapshot(fromUtc, toUtc)
+    }
 
     private var service: ApexService? = null
     private val connection: ServiceConnection = object : ServiceConnection {

@@ -92,7 +92,7 @@ def verify_inputs(root, report):
 
 
 def require_release(report):
-    if (report["version"] != "4.0.2-beta-apex9" or report["code"] != 2011 or
+    if (report["version"] != "4.0.2-beta-apex9" or report["code"] != 2012 or
             report["versionStatus"] != "ELIGIBLE" or report["development"] or
             report["engineeringMode"] or not report["debugCrossChecked"] or
             not report["versionGateClosedLoop"] or not report["versionGateSMB"]):
@@ -107,7 +107,7 @@ def validate(phone, watch, output, revision, expected_build="release"):
         raise ValueError("Stale revision or inconsistent runtime version")
     if phone["APPLICATION_ID"] != "info.nightscout.androidaps" or phone["FLAVOR"] != "full":
         raise ValueError("Unexpected application or flavor")
-    if phone["BUILD_TYPE"] != "release" or phone["DEBUG"] or phone["VERSION_CODE"] <= 2010:
+    if phone["BUILD_TYPE"] != "release" or phone["DEBUG"] or phone["VERSION_CODE"] <= 2011:
         raise ValueError("Not a release configuration for upgrading both previous versions")
     found = re.findall(r"A9_VERSION version=(\S+) code=(\d+) build=(\w+) dev=(true|false) loop=(true|false) smb=(true|false) sha=([0-9a-f]{40})", output)
     if len(found) != 1:
