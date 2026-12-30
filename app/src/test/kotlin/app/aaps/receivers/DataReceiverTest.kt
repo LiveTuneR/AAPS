@@ -164,6 +164,26 @@ class DataReceiverTest : TestBase() {
 
     @Test
     @Suppress("RestrictedApi")
+    fun lumiRC6KeepsOnlyTheKindAndHeadInAdditionToTheSample() {
+        val now = System.currentTimeMillis() - 3_000
+        val prefix = "com.microtechmd.cgms.aidex."
+        whenever(bundle.getString(prefix + "SourceApp")).thenReturn("Lumiflex")
+        whenever(bundle.getString(prefix + "SampleKind")).thenReturn("history")
+        whenever(bundle.getLong(prefix + "LiveTime", 0L)).thenReturn(now)
+        whenever(bundle.containsKey(Intents.AIDEX_TIMESTAMP)).thenReturn(true)
+        whenever(bundle.getLong(Intents.AIDEX_TIMESTAMP)).thenReturn(now - 60_000)
+        dataReceiver.processIntent(context, createIntent(Intents.AIDEX_NEW_BG_ESTIMATE))
+        val captor = argumentCaptor<OneTimeWorkRequest>()
+        verify(workManager).enqueueUniqueWork(eq("data"), eq(ExistingWorkPolicy.APPEND_OR_REPLACE), captor.capture())
+        val data = captor.firstValue.workSpec.input
+        assertThat(data.getLong(Intents.AIDEX_TIMESTAMP, 0)).isEqualTo(now - 60_000)
+        assertThat(data.getLong(AidexPlugin.LUMI_HEAD, 0)).isEqualTo(now)
+        assertThat(data.getString(AidexPlugin.LUMI_KIND)).isEqualTo("history")
+        assertThat(data.keyValueMap.keys).containsNoneOf(prefix + "SentAt", prefix + "SourceApp")
+    }
+
+    @Test
+    @Suppress("RestrictedApi")
     fun `Lumi RC5 live plus six historical readings keep distinct times and no sender identity in the queue`() {
         val t = System.currentTimeMillis() - 3_000L
         val ages = listOf(0, 7, 6, 5, 4, 3, 2)
@@ -191,6 +211,7 @@ class DataReceiverTest : TestBase() {
             assertThat(input.getString("com.microtechmd.cgms.aidex.BgType")).isEqualTo("mg/dl")
             assertThat(input.getDouble("com.microtechmd.cgms.aidex.BgValue", 0.0)).isEqualTo(125.0 - age)
             assertThat(input.getString("com.microtechmd.cgms.aidex.BgSlopeName")).isEqualTo(if (age == 0) "Flat" else "NONE")
+            assertThat(input.getBoolean(AidexPlugin.LUMI_CHANNEL, false)).isTrue()
             assertThat(input.keyValueMap.keys).containsNoneOf(source, sent, Intents.AIDEX_SENSOR_ID, Intents.AIDEX_TRANSMITTER_SN)
         }
         verify(bundle, never()).keySet()

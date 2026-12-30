@@ -30,7 +30,7 @@ class ApexReleaseContractTest {
         assertThat(config.APS).isTrue()
         assertThat(config.APPLICATION_ID).isEqualTo("info.nightscout.androidaps")
         assertThat(config.VERSION).isEqualTo(config.VERSION_NAME)
-        assertThat(BuildConfig.VERSION_CODE).isGreaterThan(2011)
+        assertThat(BuildConfig.VERSION_CODE).isGreaterThan(2012)
         assertThat(config.isEngineeringMode()).isFalse()
         assertThat(config.VERSION).isEqualTo("4.0.2-beta-apex9")
         assertThat(config.isDev()).isFalse()

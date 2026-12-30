@@ -1,5 +1,7 @@
 package app.aaps.ui.compose.overview.statusLights
 
+import app.aaps.ui.compose.careDialog.sensorPlanEnd
+
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -151,6 +153,7 @@ class StatusViewModel(
             label = rh.gs(CoreUiStrings.sensor_label),
             age = event?.let { formatAge(it.timestamp) } ?: "-",
             changedAt = event?.timestamp,
+            plannedSensorEnd = event?.sensorPlanEnd(),
             ageStatus = event?.let { getAgeStatus(it.timestamp, IntKey.OverviewSageWarning, IntKey.OverviewSageCritical) } ?: StatusLevel.UNSPECIFIED,
             agePercent = event?.let { getAgePercent(it.timestamp, IntKey.OverviewSageCritical) } ?: 0f,
             level = level,

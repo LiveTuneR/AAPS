@@ -2,7 +2,7 @@ name: Apex 9 manual build
 
 on:
   push:
-    branches: [codex/apex9-monitoring-2012]
+    branches: [codex/apex9-lumi-history-2013]
   workflow_dispatch:
   workflow_call:
     inputs:

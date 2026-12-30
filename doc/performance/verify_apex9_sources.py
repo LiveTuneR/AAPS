@@ -91,7 +91,7 @@ REVIEWED = {
     'plugins/aps/src/commonMain/kotlin/app/aaps/plugins/aps/autotune/AutotunePlugin.kt':'33c9ea34922d88a93391a119f93661663cdaf0ee',
     'plugins/constraints/src/androidHostTest/kotlin/app/aaps/plugins/constraints/signatureVerifier/SignatureVerifierPluginTest.kt':'4d5e9526f9ddbefdc5f2dcf6d5999a04fb1725f8',
     'plugins/constraints/src/androidMain/kotlin/app/aaps/plugins/constraints/signatureVerifier/SignatureVerifierPlugin.kt':'e5e4d3b06f2a0c10faf9d3f237557e976718f6fc',
-    'workflow/src/commonMain/kotlin/app/aaps/workflow/PrepareGraphDataRunner.kt':'1a598ca26124d712d04565e99eab0b02e3cd2eaf',
+    'workflow/src/commonMain/kotlin/app/aaps/workflow/PrepareGraphDataRunner.kt':'fb50f172755ed949d2660679f28539d46085078e',
     'plugins/constraints/src/androidMain/kotlin/app/aaps/plugins/constraints/signatureVerifier/CertificateRefreshAttempts.kt':'15bd59227c8f5a5b52cea9fd320d889bf893e1fd',
     # Validate all deviation inputs and the existing double-reading rule; keep filters isolated.
     'plugins/calibration/src/androidHostTest/kotlin/app/aaps/plugins/calibration/LinearCalibrationPluginTest.kt':'a4fd51339323f3831e4dcd3e74d0163dbc162552',
@@ -110,13 +110,15 @@ REVIEWED = {
     'workflow/src/commonTest/kotlin/app/aaps/workflow/CoroutineCalculationExecutorTest.kt':'de2fb38f5aeb7cfe878b31e51cbe570b101d7971',
     'workflow/src/androidHostTest/kotlin/app/aaps/workflow/DatabaseResetTest.kt':'d675f51d2f898dcb78fcdf97635b2d4d82dfe84f',
     # CGM timing and history, parser checks, BLE resources.
-    RECEIVER:'e72ae2294ac9235c5591824bf91de35fe50c5076',
-    RECEIVER_TEST:'4541f513399e217253cd48aded010c0187bc6fc7',
-    CGM_TEST:'b3b75bde7823487424db83766d39a48c20f744e0',
-    CGM_TESTS+'AidexWorkerTest.kt':'74bd0584a6d0c25d312455dadafa4bae303ffa4a',
+    'plugins/source/src/androidHostTest/kotlin/app/aaps/plugins/source/LumiHistoryBufferTest.kt':'ccb5d66ba09cdc60b47bd0a2f17edad913ffc5d9',
+    'plugins/source/src/androidMain/kotlin/app/aaps/plugins/source/LumiHistoryBuffer.kt':'65ed2cb8c4b5ede48847cb3b6639769ca21896d4',
+    RECEIVER:'99bc8682c2918c8a72f6a8af5d98a256bcc364c2',
+    RECEIVER_TEST:'94ac4981bed035584440a4aac253a6c6627c38e9',
+    CGM_TEST:'61a8684adcbefbeec9ffe9ccc9dc1562fc48d161',
+    CGM_TESTS+'AidexWorkerTest.kt':'37fa99ea805a77219322c7bc40c2288687d06658',
     CGM_TESTS+'DexcomPluginTest.kt':'a235025158d943d4df7e5ef4a36461afcb5643f1',
     CGM_TESTS+'PatchedSiAppWorkerTest.kt':'4df40ba00fd00ad66f8e8a56c7dd891e9b5ea88a',
-    CGM+'AidexPlugin.kt':'b0a5dc36587902e10f2bce8eca844e0074e24762',
+    CGM+'AidexPlugin.kt':'42bac8acd8ddafb9988a53e083367b3988ed05b5',
     CGM+'PatchedSiAppPlugin.kt':'8b227df25f610200d740b3a91370b12f634fc104',
     'plugins/source/src/androidMain/res/values-ru-rRU/apex9_aidex_ble.xml':'2f1087ad34777c1955d8c66a22cdaa52d10280bc',
     'plugins/source/src/androidMain/res/values/apex9_aidex_ble.xml':'789b6b1c4156aab535be46601ae70b6de79fe164',
@@ -159,12 +161,18 @@ IDENTITY_AND_OBSERVER = {
     'implementation/src/commonMain/kotlin/app/aaps/implementation/queue/CommandExecutor.kt':'39bf40a66bcdc37e6aeb7534516e921e53dc6d96',
     'plugins/main/src/commonMain/kotlin/app/aaps/plugins/main/iob/iobCobCalculator/IobCobCalculatorPlugin.kt':'8c498f6f29afbc9069b45d138170a3d21954b36b',
     'plugins/main/src/commonMain/kotlin/app/aaps/plugins/main/iob/iobCobCalculator/data/AutosensDataStoreObject.kt':'d837b7542b646847c3f7ac16eb16fd52a6279890',
-    'database/impl/src/commonMain/kotlin/app/aaps/database/transactions/CgmSourceTransaction.kt':'49c45620bfa77b335d45060649be4bb24dd30e5b',
-    'database/persistence/src/commonMain/kotlin/app/aaps/database/persistence/PersistenceLayerImpl.kt':'853a3b1acd1e235a88ae03b0eb9cb92fb8926f69',
-    'buildSrc/src/main/kotlin/Versions.kt':'5fe7673e619c6b3fc265dceb640625a34edee1f6',
+    'database/impl/src/commonMain/kotlin/app/aaps/database/transactions/CgmSourceTransaction.kt':'201d8f0ceb87b26f642cfc3c8609913fe58a0f51',
+    'database/persistence/src/commonMain/kotlin/app/aaps/database/persistence/PersistenceLayerImpl.kt':'d90c54b568c2373623dd749803f60cfe25dcf739',
+    'app/src/main/kotlin/app/aaps/LumiMinuteObservation.kt':'e358666f344c21137ca144fbdb41d40e1c41c4ab',
+    'core/interfaces/src/commonMain/kotlin/app/aaps/core/interfaces/db/PersistenceLayer.kt':'34f69a7b797aa60f8639d04ccb949409a0018c1b',
+    'core/interfaces/src/commonMain/kotlin/app/aaps/core/interfaces/rx/events/EventAutosensCalculationFinished.kt':'0dba01de60803446cc7eba720c95933988330684',
+    'app/src/main/kotlin/app/aaps/MainApp.kt':'114b650c7416f2ccbefe3a595cadf3192da7a5eb',
+    'app/src/testFull/kotlin/app/aaps/LumiMinuteObservationTest.kt':'9157ed2a01d3f6afce501a88aeb7e13c7556d324',
+    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/ReviewTables.kt':'7579afc2f0c04e6c05bbf6b161aec87b1e4661e1',
+    'buildSrc/src/main/kotlin/Versions.kt':'135bccc4099880184db22ae5f1b01f76116c9f61',
     'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/ForecastAudit.kt':'58b4f860002e1ed5e20ed2abb60f8a0f3cd0bd34',
     'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/PostMealShadow.kt':'c21f0bd3e666bf6a429258ab7b38b2ec0e4617a7',
-    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryCollector.kt':'cb9a2fb9794c8a5b48bff0d5bd6f2bb693eb2c55',
+    'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryCollector.kt':'a4986fed7aba5e8c28d4fe0e019ab78bc1280443',
     'implementation/src/androidMain/kotlin/app/aaps/implementation/telemetry/TherapyTelemetryStore.kt':'1ecc500c145d395b0aff35c0bc89d35ebf83802a',
 }
 def git(*args):
@@ -242,6 +250,16 @@ def check():
          'if (!validDeviationInputs(bg, bucketedData[i + 1].recalculated, bucketedData[i + 3].recalculated)) {', 2),
         ('aapsLogger.error("! value < 39")', 'aapsLogger.error("Invalid glucose input for deviation")', 2),
     ]
+    # Read-only cache counters, forwarded with the existing completion event.
+    edits.extend([
+        ('            val autosensDataTable = ads.autosensDataTable', '            val autosensDataTable = ads.autosensDataTable\n            var cacheHits = 0\n            var cacheMisses = 0', 2),
+        ('                    previous = existing', '                    cacheHits++\n                    previous = existing', 2),
+        ('                val profile = profileFunction.getProfile(bgTime)', '                cacheMisses++\n                val profile = profileFunction.getProfile(bgTime)', 2),
+        ('            publishAds(data, ads, superseded)', '            publishAds(data, ads, superseded, cacheHits, cacheMisses, start)', 2),
+        ('    private fun publishAds(data: PrepareGraphData, ads: AutosensDataStore, superseded: () -> Boolean) {\n        if (superseded())', '    private fun publishAds(data: PrepareGraphData, ads: AutosensDataStore, superseded: () -> Boolean,\n                           hits: Int, misses: Int, startedAt: Long) {\n        val replaced = superseded()\n        if (replaced)', 1),
+        ('        else data.iobCobCalculator.ads = ads\n        // On the app scope', '        else data.iobCobCalculator.ads = ads\n        val metrics = if (!replaced && data.liveWindow) EventAutosensCalculationFinished.Cache(\n            hits, misses, (dateUtil.now() - startedAt).coerceAtLeast(0L), ads.lastBg()?.timestamp\n        ) else null\n        // On the app scope', 1),
+        ('            rxBus.send(EventAutosensCalculationFinished(data.triggeredByNewBG))', '            rxBus.send(EventAutosensCalculationFinished(data.triggeredByNewBG, metrics))', 1),
+    ])
     for original, replacement, count in edits:
         if expected_graph.count(original) != count:
             raise SystemExit('Recheck upstream input validation: ' + original)

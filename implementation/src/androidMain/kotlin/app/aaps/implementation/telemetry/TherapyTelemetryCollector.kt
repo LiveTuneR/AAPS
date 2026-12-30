@@ -12,6 +12,7 @@ import app.aaps.core.interfaces.rx.bus.RxBus
 import app.aaps.core.interfaces.rx.collectResilient
 import app.aaps.core.interfaces.rx.events.EventPumpStatusChanged
 import app.aaps.core.interfaces.rx.events.EventBucketedDataCreated
+import app.aaps.core.interfaces.rx.events.EventAutosensCalculationFinished
 import app.aaps.core.interfaces.rx.events.EventLoopUpdateGui
 import app.aaps.core.interfaces.rx.weardata.EventData
 import app.aaps.core.interfaces.rx.weardata.WearActivityEvidence
@@ -90,6 +91,15 @@ class TherapyTelemetryCollector(
             catch (error: Exception) { logger.error(LTag.CORE,"Telemetry startup snapshot failed type=${error.javaClass.simpleName}") }
         }
         val observed = ObservedLoopResult(telemetry)
+        rxBus.toFlow(EventAutosensCalculationFinished::class).collectResilient(
+            scope, logger, LTag.CORE, start = CoroutineStart.UNDISPATCHED
+        ) { event ->
+            val cache = event.cache ?: return@collectResilient
+            telemetry.record(TherapyEventType.CALCULATION, JSONObject()
+                .put("stage", "AUTOSENS").put("published", true).put("triggeredByNewBG", event.triggeredByNewBG)
+                .put("adsCacheHits", cache.hits).put("adsCacheMisses", cache.misses)
+                .put("bucketBgTimestamp", cache.bucket).put("calculationMs", cache.calculationMs))
+        }
         // A stored minute can leave the calculation grid unchanged. Log that distinction on the
         // existing completion signal, without starting another calculation or reading the database.
         rxBus.toFlow(EventBucketedDataCreated::class).collectResilient(

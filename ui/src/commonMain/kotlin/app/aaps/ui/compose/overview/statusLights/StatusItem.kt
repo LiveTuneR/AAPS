@@ -22,5 +22,6 @@ data class StatusItem(
     val compactAge: Boolean = true,     // Show age in collapsed view
     val compactLevel: Boolean = true,   // Show level in collapsed view
     val expandedLevel: Boolean = true,  // Show level in expanded view
-    val changedAt: Long? = null      // Timestamp of the recorded change event, if present
+    val changedAt: Long? = null,     // Timestamp of the recorded change event, if present
+    val plannedSensorEnd: Long? = null
 )

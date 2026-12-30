@@ -29,7 +29,7 @@ internal class ReviewTables(writers: Map<String, BufferedWriter>) {
     init {
         activity.appendLine("recorded_ms,source,event,measured_ms,received_ms,pulse_bpm,heart_ms,steps,step_ms,window_ms,motion,label,observed_ms,used_for_dosing,sent_ms")
         battery.appendLine("recorded_ms,source,measured_ms,percent,plugged,charging,hr_enabled,steps_enabled,samsung_enabled,session")
-        timing.appendLine("recorded_ms,stage,sample_ms,glucose_mgdl,sent_ms,received_ms,decision_ms,cob_row_ms,age_ms,session,grid_before_smoothing_mgdl,smoothed,calibrated")
+        timing.appendLine("recorded_ms,stage,sample_ms,glucose_mgdl,sent_ms,received_ms,decision_ms,cob_row_ms,age_ms,session,grid_before_smoothing_mgdl,smoothed,calibrated,delta_mgdl_5m,short_delta_mgdl_5m,long_delta_mgdl_5m,repairs,used_for_dosing,calculation_ms,reason")
     }
 
     private fun cell(item: Any?): String = when (item) {
@@ -68,7 +68,9 @@ internal class ReviewTables(writers: Map<String, BufferedWriter>) {
                 }
                 row(timing, at, stage, sample.takeIf { it > 0 }, data.opt("glucoseMgdl"), data.opt("sentAt"),
                     data.opt("receivedAt"), data.opt("decisionTimestamp"), data.opt("cobRowTimestamp"), age, session,
-                    data.opt("gridBeforeSmoothing"), data.opt("smoothed"), data.opt("calibrated"))
+                    data.opt("gridBeforeSmoothing"), data.opt("smoothed"), data.opt("calibrated"),
+                    data.opt("delta"), data.opt("shortAvgDelta"), data.opt("longAvgDelta"), data.opt("historyCount"),
+                    data.opt("usedForDosing"), data.opt("calculationMs"), data.opt("reason"))
             }
         }
     }

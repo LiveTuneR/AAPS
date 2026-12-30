@@ -860,8 +860,12 @@ class PersistenceLayerImpl(
     override suspend fun insertCgmSourceData(caller: Sources, glucoseValues: List<GV>, calibrations: List<PersistenceLayer.Calibration>, sensorInsertionTime: Long?)
         : PersistenceLayer.TransactionResult<GV> = withContext(aapsIoDispatcher) {
         try {
-            val result = repository.runTransactionForResultSuspend(CgmSourceTransaction(glucoseValues.asSequence().map { it.toDb() }.toList(), calibrations.asSequence().map { it.toDb() }.toList(), sensorInsertionTime))
+            val result = repository.runTransactionForResultSuspend(CgmSourceTransaction(
+                glucoseValues.map { it.toDb() }, calibrations.map { it.toDb() }, sensorInsertionTime,
+                aidexHistoryAfterHead = caller == Sources.Aidex && glucoseValues.size > 1
+            ))
             val transactionResult = PersistenceLayer.TransactionResult<GV>()
+            transactionResult.historyHandled = result.historyHandled
             val ueValues = mutableListOf<UE>()
             result.inserted.forEach {
                 aapsLogger.debug(LTag.DATABASE, "Inserted GlucoseValue from ${caller.name} $it")

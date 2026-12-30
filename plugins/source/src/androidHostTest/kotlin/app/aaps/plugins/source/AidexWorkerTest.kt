@@ -104,6 +104,43 @@ class AidexWorkerTest : TestBaseWithProfile() {
     }
 
     @Test
+    fun historyCannotPublishWithoutTheLiveHeadEvenIfItArrivesFirst(@org.junit.jupiter.api.io.TempDir folder: java.io.File) = runTest {
+        val head = System.currentTimeMillis() - 3_000
+        whenever(context.noBackupFilesDir).thenReturn(folder)
+        aidexPlugin.setPluginEnabled(app.aaps.core.data.plugin.PluginType.BGSOURCE, true)
+        val rows = mutableListOf<List<GV>>()
+        whenever(persistenceLayer.insertCgmSourceData(any(), any(), any(), anyOrNull())).thenAnswer {
+            val input = it.getArgument<List<GV>>(1)
+            rows.add(input)
+            PersistenceLayer.TransactionResult<GV>().apply {
+                inserted.addAll(input)
+                historyHandled = input.drop(1).map { point -> point.timestamp }
+            }
+        }
+        suspend fun deliver(time: Long, slope: String, kind: String?, current: Long = head) {
+            val data = androidx.work.Data.Builder().putAll(inputDataOf(timestamp = time, bgSlopeName = slope))
+                .putBoolean(AidexPlugin.LUMI_CHANNEL, true)
+            if (kind != null) data.putString(AidexPlugin.LUMI_KIND, kind).putLong(AidexPlugin.LUMI_HEAD, current)
+            reMockInput(data.build())
+            worker.doWork()
+        }
+        deliver(head - 60_000, "NONE", "history")
+        deliver(head - 120_000, "NONE", null)
+        deliver(head - 60_000, "NONE", "history")
+        deliver(head - 180_000, "Flat", "history")
+        deliver(head - 240_000, "NONE", "live", head - 240_000)
+        deliver(head - 300_000, "Flat", "invalid")
+        assertThat(rows).isEmpty()
+        verify(rxBusMock, never()).send(any<EventRefreshOverview>())
+        createPlugin(mock())
+        aidexPlugin.setPluginEnabled(app.aaps.core.data.plugin.PluginType.BGSOURCE, true)
+        deliver(head, "Flat", "live")
+        assertThat(rows.single().map { it.timestamp }).containsExactly(head, head - 120_000, head - 60_000).inOrder()
+        assertThat(LumiHistoryBuffer(folder).before(head, head + 1)).isEmpty()
+        verify(rxBusMock, times(1)).send(any<EventRefreshOverview>())
+    }
+
+    @Test
     fun `valid mg per dl reading inserts data and refreshes overview`() = runTest {
         aidexPlugin.setPluginEnabled(app.aaps.core.data.plugin.PluginType.BGSOURCE, true)
         whenever(persistenceLayer.insertCgmSourceData(anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()))

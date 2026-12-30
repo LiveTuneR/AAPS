@@ -12,9 +12,9 @@ class ReleaseReportTest(unittest.TestCase):
     def setUp(self):
         self.rev = "a" * 40
         self.watch = dict(APPLICATION_ID="info.nightscout.androidaps", BUILD_TYPE="release", FLAVOR="full",
-                          VERSION_NAME="sample-dev", VERSION_CODE=2012, SOURCE_SHA=self.rev, DEBUG=False)
+                          VERSION_NAME="sample-dev", VERSION_CODE=2013, SOURCE_SHA=self.rev, DEBUG=False)
         self.phone = dict(self.watch, VERSION=self.watch["VERSION_NAME"])
-        self.line = f"A9_VERSION version=sample-dev code=2012 build=release dev=true loop=false smb=false sha={self.rev}"
+        self.line = f"A9_VERSION version=sample-dev code=2013 build=release dev=true loop=false smb=false sha={self.rev}"
 
     def test_full_release_can_legitimately_report_blocked(self):
         result = check.validate(self.phone, self.watch, self.line, self.rev)
@@ -38,7 +38,7 @@ class ReleaseReportTest(unittest.TestCase):
 
     def test_missing_duplicate_debug_or_stale_output_cannot_confirm_release(self):
         for report in ("", self.line + "\n" + self.line, self.line.replace("build=release", "build=debug"),
-                       self.line.replace(self.rev, "b" * 40), self.line.replace("2012", "2010")):
+                       self.line.replace(self.rev, "b" * 40), self.line.replace("2013", "2010")):
             with self.subTest(report=report), self.assertRaises(ValueError):
                 check.validate(self.phone, self.watch, report, self.rev)
 
@@ -66,13 +66,13 @@ class ReleaseReportTest(unittest.TestCase):
 
 class ReleaseInputTest(unittest.TestCase):
     def setUp(self):
-        self.report = dict(version="4.0.2-beta-apex9", code=2012, applicationId="info.nightscout.androidaps",
+        self.report = dict(version="4.0.2-beta-apex9", code=2013, applicationId="info.nightscout.androidaps",
                            versionStatus="ELIGIBLE", development=False, engineeringMode=False, debugCrossChecked=True,
                            versionGateClosedLoop=True, versionGateSMB=True, revision="a"*40)
 
     def manifest(self, module="app", variant="Release"):
         a = check.ANDROID
-        root = ET.Element("manifest", {"package": self.report["applicationId"], a+"versionCode": "2012",
+        root = ET.Element("manifest", {"package": self.report["applicationId"], a+"versionCode": "2013",
                                       a+"versionName": self.report["version"]})
         lo, target = ("31", "35") if module == "app" else ("30", "30")
         ET.SubElement(root, "uses-sdk", {a+"minSdkVersion": lo, a+"targetSdkVersion": target})
@@ -158,7 +158,7 @@ class ReleaseInputTest(unittest.TestCase):
                     ET.ElementTree(self.manifest(module, variant)).write(destination/"AndroidManifest.xml")
             def metadata(root, module, variant):
                 result = dict(APPLICATION_ID=self.report["applicationId"], FLAVOR="full", BUILD_TYPE=variant,
-                              VERSION_CODE=2012, VERSION_NAME=self.report["version"],
+                              VERSION_CODE=2013, VERSION_NAME=self.report["version"],
                               SOURCE_SHA=self.report["revision"], DEBUG=variant=="debug")
                 if module == "app":
                     result["VERSION"] = result["VERSION_NAME"]

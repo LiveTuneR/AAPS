@@ -1735,6 +1735,8 @@ interface PersistenceLayer {
     suspend fun collectNewEntriesSince(since: Long, until: Long, limit: Int, offset: Int): NE
     class TransactionResult<T> {
 
+        /** Timestamps checked in a committed, insert-only glucose repair batch, including existing rows. */
+        var historyHandled: List<Long> = emptyList()
         val inserted = mutableListOf<T>()
         val updated = mutableListOf<T>()
         val invalidated = mutableListOf<T>()

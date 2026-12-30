@@ -211,6 +211,41 @@ class CgmSourceTransactionTest {
         }
     }
 
+    @Test
+    fun onlyANewHeadCanCommitRepairsAndConflictsStayUntouched() = runTest {
+        fun sample(t: Long) = createGlucoseValue(t, 125.0).copy(sourceSensor = GlucoseValue.SourceSensor.AIDEX)
+        val head = sample(600_000L)
+        val missing = sample(540_000L)
+        val existing = sample(480_000L).copy(value = 130.0)
+        val deleted = sample(420_000L).copy(isValid = false)
+        whenever(glucoseValueDao.getLast()).thenReturn(existing)
+        whenever(glucoseValueDao.findByTimestampAndSensor(existing.timestamp, existing.sourceSensor)).thenReturn(existing)
+        whenever(glucoseValueDao.findByTimestampAndSensor(deleted.timestamp, deleted.sourceSensor)).thenReturn(deleted)
+        val batch = listOf(head, missing, sample(existing.timestamp), sample(deleted.timestamp), sample(660_000L))
+        suspend fun runBatch() = CgmSourceTransaction(batch, emptyList(), null, aidexHistoryAfterHead = true)
+            .also { it.database = database }.run()
+        val first = runBatch()
+        assertThat(first.inserted).containsExactly(head, missing).inOrder()
+        assertThat(first.updated).isEmpty()
+        assertThat(first.historyHandled).containsExactly(missing.timestamp, existing.timestamp, deleted.timestamp)
+        whenever(glucoseValueDao.getLast()).thenReturn(head)
+        whenever(glucoseValueDao.findByTimestampAndSensor(head.timestamp, head.sourceSensor)).thenReturn(head)
+        val retry = runBatch()
+        assertThat(retry.all()).isEmpty()
+        assertThat(retry.historyHandled).isEmpty()
+        verify(glucoseValueDao).insertNewEntry(missing)
+    }
+
+    @Test
+    fun aDeletedHeadCannotReleaseHistory() = runTest {
+        val gv = createGlucoseValue(600_000L, 123.0).copy(sourceSensor = GlucoseValue.SourceSensor.AIDEX)
+        whenever(glucoseValueDao.findByTimestampAndSensor(gv.timestamp, gv.sourceSensor)).thenReturn(gv.copy(isValid=false))
+        val result = CgmSourceTransaction(listOf(gv, gv.copy(timestamp = 540_000L)), emptyList(), null,
+            aidexHistoryAfterHead = true).also { it.database = database }.run()
+        assertThat(result.historyHandled).isEmpty()
+        assertThat(result.inserted).isEmpty()
+    }
+
     private fun createGlucoseValue(
         timestamp: Long,
         value: Double,

@@ -104,6 +104,11 @@ fun CareDialogScreen(
     var showConfirmation by rememberSaveable { mutableStateOf(false) }
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var showTimePicker by rememberSaveable { mutableStateOf(false) }
+    var planDate by rememberSaveable { mutableStateOf(false) }
+    var planTime by rememberSaveable { mutableStateOf(false) }
+    val planned = uiState.plannedSensorEnd ?: uiState.eventTime + 86_400_000L
+    if (planDate) EventDatePicker(planned, viewModel::updatePlannedSensorEnd) { planDate = false }
+    if (planTime) EventTimePicker(planned, viewModel::updatePlannedSensorEnd) { planTime = false }
 
     // Confirmation dialog
     if (showConfirmation) {
@@ -150,7 +155,12 @@ fun CareDialogScreen(
         onConfirmClick = { showConfirmation = true },
         onDateClick = { showDatePicker = true },
         onTimeClick = { showTimePicker = true },
-        onPickSiteLocation = onPickSiteLocation
+        onPickSiteLocation = onPickSiteLocation,
+        planDate = uiState.plannedSensorEnd?.let(viewModel.dateUtil::dateString),
+        planTime = uiState.plannedSensorEnd?.let { viewModel.dateUtil.timeString(it) },
+        pickPlanDate = { planDate = true },
+        pickPlanTime = { planTime = true },
+        clearPlan = { viewModel.updatePlannedSensorEnd(null) }
     )
 }
 
@@ -172,7 +182,12 @@ internal fun CareDialogContent(
     onConfirmClick: () -> Unit,
     onDateClick: () -> Unit,
     onTimeClick: () -> Unit,
-    onPickSiteLocation: () -> Unit = {}
+    onPickSiteLocation: () -> Unit = {},
+    planDate: String? = null,
+    planTime: String? = null,
+    pickPlanDate: () -> Unit = {},
+    pickPlanTime: () -> Unit = {},
+    clearPlan: () -> Unit = {}
 ) {
     val focusManager = LocalFocusManager.current
 
@@ -197,6 +212,7 @@ internal fun CareDialogContent(
             // amount here would have it announced twice. See ChipAnnouncementTest.
             val confirmDescription = stringResource(CoreUiStrings.confirm)
             Button(
+                enabled = uiState.sensorPlanValid,
                 onClick = {
                     focusManager.clearFocus()
                     onConfirmClick()
@@ -290,6 +306,21 @@ internal fun CareDialogContent(
                         },
                         modifier = itemModifier
                     )
+
+                    if (eventType == CareportalEventType.SENSOR_INSERT) {
+                        Column(itemModifier) {
+                            Text(stringResource(UiStrings.apex_plan_title), style = MaterialTheme.typography.labelLarge)
+                            DateTimeSection(
+                                dateString = planDate ?: stringResource(UiStrings.apex_plan_none),
+                                timeString = planTime ?: "—", eventTimeChanged = uiState.plannedSensorEnd != null,
+                                onDateClick = pickPlanDate, onTimeClick = pickPlanTime
+                            )
+                            if (!uiState.sensorPlanValid) Text(stringResource(UiStrings.apex_plan_invalid), color = MaterialTheme.colorScheme.error)
+                            if (uiState.plannedSensorEnd != null) androidx.compose.material3.TextButton(onClick = clearPlan) {
+                                Text(stringResource(UiStrings.apex_plan_clear))
+                            }
+                        }
+                    }
 
                     // Notes Section
                     if (uiState.showNotesSection) {

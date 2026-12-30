@@ -43,4 +43,8 @@
     <string name="apex_device_profile_title">Активный профиль</string>
     <string name="apex_device_decision_at">Время расчёта</string>
     <string name="apex_device_link_detail">Связь показана на момент проверки. По ней нельзя определить, продолжается ли подача инсулина.</string>
+    <string name="apex_plan_title">Плановая замена сенсора</string>
+    <string name="apex_plan_none">Выбрать дату</string>
+    <string name="apex_plan_invalid">Укажи время позже установки сенсора.</string>
+    <string name="apex_plan_clear">Убрать дату замены</string>
 </resources>

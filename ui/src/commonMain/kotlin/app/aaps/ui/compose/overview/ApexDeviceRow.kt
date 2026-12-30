@@ -216,6 +216,7 @@ internal fun ApexDeviceRow(
             green, sensorWarnings, stale || sensor.isCritical() || !sources.glucoseWarning.isNullOrBlank(), listOf(
                 stringResource(UiStrings.apex_device_source) to sources.glucose,
                 stringResource(UiStrings.apex_device_change) to dateLabel(sensor?.changedAt),
+                stringResource(UiStrings.apex_plan_title) to sensor?.plannedSensorEnd?.let { dateLabel(it) },
                 stringResource(UiStrings.apex_device_recorded) to dateLabel(bgAt),
                 stringResource(UiStrings.apex8_sensor_battery) to sensor?.level
             )

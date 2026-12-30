@@ -112,6 +112,16 @@ open class DataReceiver : MetroBroadcastReceiver() {
                     AidexPlugin.AidexWorker::class.java,
                     Data.Builder().also {
                         it.copyLong(Intents.AIDEX_TIMESTAMP, bundle)
+                        // Rebuild these keys locally. A declared origin can restrict handling,
+                        // but can never override fault, value, freshness or duplicate checks.
+                        if (bundle.getString("com.microtechmd.cgms.aidex.SourceApp") == "Lumiflex") {
+                            val kind = bundle.getString("com.microtechmd.cgms.aidex.SampleKind")
+                            it.putBoolean(AidexPlugin.LUMI_CHANNEL, true)
+                            if (kind != null) {
+                                it.putString(AidexPlugin.LUMI_KIND, if (kind == "live" || kind == "history") kind else "invalid")
+                                it.putLong(AidexPlugin.LUMI_HEAD, bundle.getLong("com.microtechmd.cgms.aidex.LiveTime", 0L))
+                            }
+                        }
                         // Only the two short protocol tokens are needed by AidexWorker. Drop a
                         // malformed token as a whole; never truncate one into a valid unit.
                         it.putString(Intents.AIDEX_BG_TYPE, bundle.getString(Intents.AIDEX_BG_TYPE)?.takeIf { unit -> unit.length <= 64 })
@@ -130,8 +140,7 @@ open class DataReceiver : MetroBroadcastReceiver() {
         // Verify KeepAlive is running
         // Sometimes the schedule fail
         KeepAliveWorker.scheduleIfNotRunning(context, aapsLogger, fabricPrivacy)
-        // Optional sender-declared timestamps are diagnostic only. Never copy them into worker inputs,
-        // change the sensor type, infer successful storage, or classify a reading as live/backfill.
+        // Sender-declared send times are diagnostic only.
         if (receivedAt != null) {
             try {
                 if (bundle.getString("com.microtechmd.cgms.aidex.SourceApp") == "Lumiflex") {

@@ -79,6 +79,12 @@ class AidexPlugin(
     aapsLogger, rh, preferences, config, notificationManager
 ), BgSource {
 
+    companion object {
+        const val LUMI_CHANNEL = "aaps.lumi.channel"
+        const val LUMI_KIND = "aaps.lumi.kind"
+        const val LUMI_HEAD = "aaps.lumi.head"
+    }
+
     // Keep an outstanding warning across a process restart, even if the first input is history.
     // Never use this time for glucose storage or for the age of the current CGM reading.
     private var storedFaultTime = preferences.get(AidexStatusKey.PendingFaultTime).coerceIn(0L, System.currentTimeMillis())
@@ -192,6 +198,30 @@ class AidexPlugin(
             val isValidValue = validTime && bgValueTarget.isFinite() && bgValueTarget > 0 && !fault
 
             if (isValidValue) {
+                val lumi = inputData.getBoolean(LUMI_CHANNEL, false)
+                val kind = inputData.getString(LUMI_KIND)
+                val head = inputData.getLong(LUMI_HEAD, 0L)
+                // RC5 only emitted NONE for gap fills. RC6 also names the live sample
+                // that opened the gap. A damaged or contradictory tag is never promoted.
+                val repair = lumi && (kind == "history" || (kind == null && bgSlopeName == "NONE"))
+                if (lumi && when (kind) {
+                        null      -> bgSlopeName != "NONE" && TrendArrow.fromString(bgSlopeName) == TrendArrow.NONE
+                        "live"    -> timestamp != head || TrendArrow.fromString(bgSlopeName) == TrendArrow.NONE
+                        "history" -> bgSlopeName != "NONE" || head <= timestamp || head > receivedAt
+                        else      -> true
+                    }) {
+                    app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.invalidEnvelope")
+                    return Result.success(workDataOf("Result" to "Lumi metadata rejected"))
+                }
+                if (repair) {
+                    val stored = try {
+                        LumiHistoryBuffer(applicationContext.noBackupFilesDir).offer(timestamp, bgValueTarget, head, receivedAt)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { false }
+                    app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add(if (stored) "lumi.historyQueued" else "lumi.historyRejected")
+                    // Never reset a warning or emit an overview / database change for history alone.
+                    return Result.success(workDataOf("Result" to if (stored) "History pending" else "History rejected"))
+                }
                 val glucoseValues = mutableListOf<GV>()
                 glucoseValues += GV(
                     timestamp = timestamp,
@@ -204,8 +234,39 @@ class AidexPlugin(
                 val point = DisplayPoint(timestamp, bgValueTarget, glucoseValues.single().trendArrow)
                 var persisted = false
                 try {
-                    val result = persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues, emptyList(), null)
+                    val waiting = if (!lumi) emptyList() else try {
+                        LumiHistoryBuffer(applicationContext.noBackupFilesDir).before(timestamp, receivedAt)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.historyReadError")
+                        emptyList()
+                    }
+                    val result = if (waiting.isEmpty()) {
+                        persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues, emptyList(), null)
+                    } else try {
+                        persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues + waiting.map { it.gv() }, emptyList(), null)
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) {
+                        // A rollback must not withhold the valid head. Retry just the head; leave the journal intact.
+                        app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.batchRollback")
+                        persistenceLayer.insertCgmSourceData(Sources.Aidex, glucoseValues, emptyList(), null)
+                    }
                     persisted = true
+                    if (lumi && result.inserted.any { it.timestamp == timestamp && it.isValid }) {
+                        try {
+                            (applicationContext as? app.aaps.core.interfaces.telemetry.LumiObservationOwner)
+                                ?.onLumiCommit(glucoseValues.single(), result.inserted.toList())
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.commitObserverError") }
+                    }
+                    if (waiting.isNotEmpty() && result.inserted.any { it.timestamp == timestamp }) {
+                        try {
+                            val done = result.historyHandled.toSet()
+                            LumiHistoryBuffer(applicationContext.noBackupFilesDir).acknowledge(waiting.filter { it.time in done }, receivedAt)
+                            app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.historyRestored", result.inserted.count { it.timestamp in done }.toLong())
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.historyAckError") }
+                    }
                     aidexPlugin.updateSensorStatus(timestamp)
                     if (delayed) countDelayed(when {
                         result.inserted.isNotEmpty() -> "inserted"

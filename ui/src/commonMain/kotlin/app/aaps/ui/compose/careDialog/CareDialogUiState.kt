@@ -22,6 +22,7 @@ data class CareDialogUiState(
     val eventTime: Long = 0L,
     val eventTimeOriginal: Long = 0L,
     val timeOffsetMinutes: Int = 0,
+    val plannedSensorEnd: Long? = null,
 
     // Config values
     val glucoseUnits: GlucoseUnit = GlucoseUnit.MGDL,
@@ -38,6 +39,20 @@ data class CareDialogUiState(
 
 val CareDialogUiState.eventTimeChanged: Boolean
     get() = eventTime != eventTimeOriginal
+
+val CareDialogUiState.plannedSensorDurationMinutes: Int?
+    get() {
+        val end = plannedSensorEnd ?: return null
+        if (eventType != CareportalEventType.SENSOR_INSERT || eventTime < 0L || end <= eventTime) return null
+        return ((end - eventTime) / 60_000L).takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toInt()
+    }
+
+val CareDialogUiState.sensorPlanValid: Boolean
+    get() = plannedSensorEnd == null || plannedSensorDurationMinutes != null
+
+fun TE.sensorPlanEnd(): Long? =
+    if (type == TE.Type.SENSOR_CHANGE && isValid && timestamp >= 0L && duration > 0L &&
+        duration <= Int.MAX_VALUE * 60_000L && timestamp <= Long.MAX_VALUE - duration) timestamp + duration else null
 
 /** BG section visible for BGCHECK, QUESTION, ANNOUNCEMENT */
 val CareDialogUiState.showBgSection: Boolean

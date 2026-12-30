@@ -353,6 +353,8 @@ class PrepareGraphDataRunner(
             val ads = data.iobCobCalculator.ads.clone()
             val bucketedData = ads.bucketedData
             val autosensDataTable = ads.autosensDataTable
+            var cacheHits = 0
+            var cacheMisses = 0
             if (bucketedData == null || bucketedData.size < 3) {
                 aapsLogger.debug(LTag.AUTOSENS) { "Aborting calculation thread (No bucketed data available): ${data.reason}" }
                 return
@@ -394,9 +396,11 @@ class PrepareGraphDataRunner(
                 if (bgTime > ads.roundUpTime(dateUtil.now())) continue
                 var existing: AutosensData?
                 if (autosensDataTable[bgTime].also { existing = it } != null) {
+                    cacheHits++
                     previous = existing
                     continue
                 }
+                cacheMisses++
                 val profile = profileFunction.getProfile(bgTime)
                 if (profile == null) {
                     aapsLogger.debug(LTag.AUTOSENS, "Aborting calculation thread (no profile): ${data.reason}")
@@ -548,7 +552,7 @@ class PrepareGraphDataRunner(
                 autosensData.autosensResult = sensitivity
                 aapsLogger.debug(LTag.AUTOSENS) { autosensData.toString() }
             }
-            publishAds(data, ads, superseded)
+            publishAds(data, ads, superseded, cacheHits, cacheMisses, start)
         } finally {
             data.signals.emitProgress(CalculationWorkflow.ProgressData.IOB_COB_OREF, 100)
             aapsLogger.debug(LTag.AUTOSENS) { "AUTOSENSDATA thread ended: ${data.reason}" }
@@ -571,6 +575,8 @@ class PrepareGraphDataRunner(
             val ads = data.iobCobCalculator.ads.clone()
             val bucketedData = ads.bucketedData
             val autosensDataTable = ads.autosensDataTable
+            var cacheHits = 0
+            var cacheMisses = 0
             if (bucketedData == null || bucketedData.size < 3) {
                 aapsLogger.debug(LTag.AUTOSENS) { "Aborting calculation thread (No bucketed data available): ${data.reason}" }
                 return
@@ -605,9 +611,11 @@ class PrepareGraphDataRunner(
                 if (bgTime > ads.roundUpTime(dateUtil.now())) continue
                 var existing: AutosensData?
                 if (autosensDataTable[bgTime].also { existing = it } != null) {
+                    cacheHits++
                     previous = existing
                     continue
                 }
+                cacheMisses++
                 val profile = profileFunction.getProfile(bgTime)
                 if (profile == null) {
                     aapsLogger.debug(LTag.AUTOSENS) { "Aborting calculation thread (no profile): ${data.reason}" }
@@ -720,7 +728,7 @@ class PrepareGraphDataRunner(
                 autosensData.autosensResult = sensitivity
                 aapsLogger.debug(LTag.AUTOSENS, autosensData.toString())
             }
-            publishAds(data, ads, superseded)
+            publishAds(data, ads, superseded, cacheHits, cacheMisses, start)
         } finally {
             data.signals.emitProgress(CalculationWorkflow.ProgressData.IOB_COB_OREF, 100)
             aapsLogger.debug(LTag.AUTOSENS) { "AUTOSENSDATA thread ended: ${data.reason}" }
@@ -746,14 +754,19 @@ class PrepareGraphDataRunner(
      * [EventAutosensCalculationFinished] is sent either way. It only asks its listeners to refresh, and
      * the graph data in `data.cache` was written by this run whether or not the store was published.
      */
-    private fun publishAds(data: PrepareGraphData, ads: AutosensDataStore, superseded: () -> Boolean) {
-        if (superseded()) aapsLogger.debug(LTag.AUTOSENS) { "Skipping ads publish (superseded): ${data.reason}" }
+    private fun publishAds(data: PrepareGraphData, ads: AutosensDataStore, superseded: () -> Boolean,
+                           hits: Int, misses: Int, startedAt: Long) {
+        val replaced = superseded()
+        if (replaced) aapsLogger.debug(LTag.AUTOSENS) { "Skipping ads publish (superseded): ${data.reason}" }
         else data.iobCobCalculator.ads = ads
+        val metrics = if (!replaced && data.liveWindow) EventAutosensCalculationFinished.Cache(
+            hits, misses, (dateUtil.now() - startedAt).coerceAtLeast(0L), ads.lastBg()?.timestamp
+        ) else null
         // On the app scope, not a bare Thread: same fire-and-forget timing as before, but plain
         // Kotlin. NOTE this still outlives a superseded chain, exactly as the thread did.
         scope.launch {
             delay(1000)
-            rxBus.send(EventAutosensCalculationFinished(data.triggeredByNewBG))
+            rxBus.send(EventAutosensCalculationFinished(data.triggeredByNewBG, metrics))
         }
     }
 

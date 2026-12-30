@@ -78,7 +78,7 @@ class CareDialogViewModel(
         )
         val showNotes = preferences.get(BooleanKey.OverviewShowNotesInDialogs)
         val siteRotation = preferences.get(BooleanKey.SiteRotationManageCgm)
-        val now = dateUtil.now()
+        val now = dateUtil.now().let { if (eventType == CareportalEventType.SENSOR_INSERT) it - it % 60_000 else it }
 
         _uiState.update {
             CareDialogUiState(
@@ -172,19 +172,26 @@ class CareDialogViewModel(
     fun updateEventTime(timeMillis: Long) {
         _uiState.update {
             it.copy(
-                eventTime = timeMillis,
+                eventTime = if (it.eventType == CareportalEventType.SENSOR_INSERT) timeMillis - timeMillis % 60_000 else timeMillis,
                 timeOffsetMinutes = ((timeMillis - it.eventTimeOriginal) / (1000 * 60)).toInt()
             )
         }
+    }
+
+    fun updatePlannedSensorEnd(time: Long?) {
+        _uiState.update { it.copy(plannedSensorEnd = time?.let { end -> end - end % 60_000L }) }
     }
 
     private var confirmedState: CareDialogUiState? = null
 
     fun buildConfirmationSummary(): List<ConfirmationLine> {
         val state = uiState.value
-        confirmedState = state
+        confirmedState = state.takeIf { it.sensorPlanValid }
         return confirmationLines {
             line(ConfirmationRole.NORMAL, rh.gs(UiStrings.confirm_treatment))
+            if (state.eventType == CareportalEventType.SENSOR_INSERT && state.plannedSensorEnd != null) {
+                line(ConfirmationRole.NORMAL, rh.gs(UiStrings.apex_plan_title) + " · " + dateUtil.dateAndTimeString(state.plannedSensorEnd))
+            }
 
             if (state.showBgSection) {
                 line(
@@ -255,7 +262,8 @@ class CareDialogViewModel(
             timestamp = eventTime,
             glucoseMgdl = if (state.showBgSection) profileUtil.convertToMgdl(state.bgValue, state.glucoseUnits) else null,
             glucoseType = if (state.showBgSection) state.meterType else null,
-            durationMinutes = if (state.showDurationSection) state.duration.toInt() else 0,
+            durationMinutes = if (isSensorChange) state.plannedSensorDurationMinutes ?: 0
+                else if (state.showDurationSection) state.duration.toInt() else 0,
             note = state.notes.ifEmpty { null },
             location = location,
             arrow = arrow,

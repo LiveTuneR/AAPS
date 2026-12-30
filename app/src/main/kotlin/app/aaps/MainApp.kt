@@ -102,7 +102,7 @@ import android.content.res.Configuration as ResourcesConfiguration
 import app.aaps.core.interfaces.R as InterfacesR
 import app.aaps.core.ui.R as CoreUiR
 
-class MainApp : Application(), TherapyTelemetryOwner, LegacyApexRecords, MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
+class MainApp : Application(), TherapyTelemetryOwner, app.aaps.core.interfaces.telemetry.LumiObservationOwner, LegacyApexRecords, MetroMemberInjector, MetroViewModelFactoryOwner, Configuration.Provider {
 
     override fun legacyApexAttempt() = AndroidStorage.legacyApexAttempt(this)
     override fun legacyActivityReceipts() = AndroidStorage.legacyActivityReceipts(this)
@@ -119,6 +119,28 @@ class MainApp : Application(), TherapyTelemetryOwner, LegacyApexRecords, MetroMe
         else metroGraphs.injectMembers(target)
 
     override val therapyTelemetry get() = metroGraphs.therapyTelemetryCollector.telemetry
+    private val lumiObservations by lazy {
+        LumiMinuteObservation(aapsLogger, dateUtil) {
+            app.aaps.plugins.smoothing.UnscentedKalmanFilterPlugin(
+                aapsLogger, rh, ObservationPreferences(preferences), persistenceLayer, notificationManager
+            )
+        }
+    }
+
+    override fun onLumiCommit(head: app.aaps.core.data.model.GV, inserted: List<app.aaps.core.data.model.GV>) {
+        // Same immutable input as the lab trace, on a separate background observer.
+        // Never block the CGM worker and never call a pump or the loop from here.
+        scope.launch(Dispatchers.Default) {
+            try {
+                val observation = lumiObservations.sample(
+                    head, inserted, activePlugin.activeIobCobCalculator.ads.getBgReadingsDataTableCopy(),
+                    activePlugin.activeSmoothing, activePlugin.activeCalibration is app.aaps.plugins.calibration.NoCalibrationPlugin
+                )
+                therapyTelemetry.record(TherapyEventType.CGM_STAGE, observation)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { app.aaps.core.data.diagnostics.EnergyRuntimeCounters.add("lumi.minuteObserverError") }
+        }
+    }
     private val batteryObservation = BatteryObservation()
 
     private fun observePower() {

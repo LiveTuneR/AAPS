@@ -11,18 +11,34 @@ class CgmSourceTransaction(
     private val glucoseValues: List<GlucoseValue>,
     private val calibrations: List<Calibration>,
     private val sensorInsertionTime: Long?,
-    private val fillGapsOnly: Boolean = false
+    private val fillGapsOnly: Boolean = false,
+    private val aidexHistoryAfterHead: Boolean = false
 ) : Transaction<CgmSourceTransaction.TransactionResult>() {
 
     override suspend fun run(): TransactionResult {
         val result = TransactionResult()
-        glucoseValues.forEach { glucoseValue ->
+        // The AiDEX receiver batches a new live reading followed by older insert-only
+        // gap fills. Recheck the head in this transaction, including retries after a crash.
+        val head = if (aidexHistoryAfterHead) glucoseValues.firstOrNull() else null
+        val newerHead = head != null && head.isValid && head.referenceId == null &&
+            head.sourceSensor == GlucoseValue.SourceSensor.AIDEX &&
+            head.timestamp > (database.glucoseValueDao.getLast()?.timestamp ?: 0L)
+        glucoseValues.forEachIndexed { index, glucoseValue ->
+            val repair = head != null && index != 0
+            if (repair && (head == null || !newerHead || result.inserted.firstOrNull() !== head ||
+                    glucoseValue.sourceSensor != head.sourceSensor || glucoseValue.timestamp >= head.timestamp ||
+                    !glucoseValue.isValid || glucoseValue.referenceId != null)) return@forEachIndexed
+            if (repair) result.historyHandled.add(glucoseValue.timestamp)
             val current = database.glucoseValueDao.findByTimestampAndSensor(glucoseValue.timestamp, glucoseValue.sourceSensor)
+            if (repair && current != null) {
+                if (!current.contentEqualsTo(glucoseValue)) result.historyConflicts++
+                return@forEachIndexed
+            }
             // Compare inside the transaction. An incoming full-sync page can be older than a
             // correction already committed by the local sensor, even for the same NS id.
             if (fillGapsOnly && current != null && !current.contentEqualsTo(glucoseValue)) {
                 result.historyConflicts++
-                return@forEach
+                return@forEachIndexed
             }
             // if nsId is not provided in new record, copy from current if exists
             if (glucoseValue.interfaceIDs.nightscoutId == null)
@@ -85,6 +101,7 @@ class CgmSourceTransaction(
 
     class TransactionResult {
         var historyConflicts: Int = 0
+        val historyHandled = mutableListOf<Long>()
 
         val inserted = mutableListOf<GlucoseValue>()
         val updated = mutableListOf<GlucoseValue>()

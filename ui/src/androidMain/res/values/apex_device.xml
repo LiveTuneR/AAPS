@@ -43,4 +43,8 @@
     <string name="apex_device_profile_title">Active profile</string>
     <string name="apex_device_decision_at">Calculation time</string>
     <string name="apex_device_link_detail">The current connection status does not establish whether insulin delivery is ongoing.</string>
+    <string name="apex_plan_title">Planned sensor change</string>
+    <string name="apex_plan_none">Choose date</string>
+    <string name="apex_plan_invalid">Choose a time after the sensor insertion.</string>
+    <string name="apex_plan_clear">Clear planned time</string>
 </resources>
